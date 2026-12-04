@@ -10,11 +10,69 @@
  */
 'use strict';
 
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
+const fs = require('fs');
+const path = require('path');
 const { startServer } = require('../server.js');
 
 let server = null;
 let mainWindow = null;
+
+/* ---------- OS-secret storage of the Murena passphrase ----------
+ * safeStorage encrypts with the OS keychain (DPAPI / Keychain / libsecret).
+ * The ciphertext lives in userData/account.sealed; the renderer never sees
+ * the raw key. If the OS provides no secret service (isEncryptionAvailable
+ * false, e.g. headless Linux), the app falls back to memory-only. */
+
+function secretFile() { return path.join(app.getPath('userData'), 'account.sealed'); }
+
+ipcMain.handle('findme-secret-get', () => {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
+    const f = secretFile();
+    if (!fs.existsSync(f)) return { available: true, value: null };
+    return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
+  } catch (e) {
+    return { available: true, value: null };
+  }
+});
+
+ipcMain.handle('findme-secret-set', (_e, value) => {
+  if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
+  fs.writeFileSync(secretFile(), safeStorage.encryptString(value));
+  return true;
+});
+
+ipcMain.handle('findme-secret-clear', () => {
+  try { fs.unlinkSync(secretFile()); } catch (e) { /* not present */ }
+  return true;
+});
+
+/* ---------- import history (local file paths) ----------
+ * Plain JSON in userData (paths are not secret). The renderer cannot read
+ * arbitrary files itself, so re-import goes through findme-import-read. */
+
+function historyFile() { return path.join(app.getPath('userData'), 'import-history.json'); }
+
+function readHistory() {
+  try { return JSON.parse(fs.readFileSync(historyFile(), 'utf8')); } catch (e) { return []; }
+}
+
+ipcMain.handle('findme-history-list', () => readHistory());
+
+ipcMain.handle('findme-history-add', (_e, p) => {
+  if (typeof p !== 'string' || !p) return readHistory();
+  const h = [p, ...readHistory().filter((x) => x !== p)].slice(0, 20);
+  try { fs.writeFileSync(historyFile(), JSON.stringify(h, null, 2)); } catch (e) { /* ignore */ }
+  return h;
+});
+
+ipcMain.handle('findme-import-read', (_e, p) => {
+  try {
+    if (typeof p !== 'string' || !fs.existsSync(p) || !fs.statSync(p).isFile()) return null;
+    return { name: path.basename(p), text: fs.readFileSync(p, 'utf8') };
+  } catch (e) { return null; }
+});
 
 // One instance only: a second launch just focuses the existing window.
 const gotLock = app.requestSingleInstanceLock();
@@ -40,8 +98,10 @@ async function createWindow() {
     width: 1280,
     height: 800,
     title: 'FindMe Viewer',
+    icon: path.join(__dirname, 'icon.png'), // same pin icon as the FindMe Android app
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },

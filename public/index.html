@@ -4,33 +4,34 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FindMe Viewer — local trace</title>
+  <link rel="icon" type="image/png" href="/icon.png">
   <link rel="stylesheet" href="/vendor/leaflet.css">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <aside id="sidebar">
-    <h1>FindMe Viewer</h1>
+    <div class="dock-head"><h1>FindMe Viewer</h1><button id="leftCollapse" class="collapse" title="Collapse panel">◀</button></div>
     <div class="tabs">
-      <button id="tabImport" class="tab on">Import</button>
-      <button id="tabMurena" class="tab">Murena account</button>
+      <button id="tabMurena" class="tab on">🔴 Murena live</button>
+      <button id="tabImport" class="tab">📥 Import backup</button>
     </div>
 
-    <div id="viewImport">
+    <div id="viewImport" hidden>
       <details open>
         <summary>Import phone backup</summary>
-        <p class="hint">Load a <code>findme-backup-*.json</code> export from the Android app (Settings → Export). If it contains a trace, it is displayed on the map (filtered + raw layers, ← → to step through points).</p>
+        <p class="hint">Load a <code>findme-backup-*.json</code> export from the Android app (Settings → Export). If it contains a trace, it is displayed on the map (filtered + raw layers, ← → to step through points). Live refresh from the Murena folder is paused while in this mode.</p>
         <input type="file" id="backupFile" accept=".json,application/json">
       </details>
 
-      <details>
-        <summary>Import plain GeoJSON</summary>
-        <p class="hint">Alternative: load a <code>.geojson</code> file exported in plain text.</p>
-        <input type="file" id="geojsonFile" accept=".geojson,.json,application/geo+json,application/json">
+      <details id="historySection" hidden>
+        <summary>Recent imports (local paths)</summary>
+        <p class="hint">Desktop app: paths of previously imported files, stored locally. Click one to load it again.</p>
+        <div id="importHistory" class="history"></div>
       </details>
 
     </div>
 
-    <div id="viewMurena" hidden>
+    <div id="viewMurena">
       <p class="root" id="rootPath">loading…</p>
 
       <details open>
@@ -41,7 +42,9 @@
         <input type="text" id="accountEmail" placeholder="Murena e-mail" autocomplete="off">
         <input type="password" id="passphrase" placeholder="Murena password" autocomplete="off">
         <button id="unlockBtn">Sign in</button>
+        <button id="forgetSecretBtn" class="mini" hidden title="Remove the passphrase saved in the OS keychain">🗑 Forget saved account</button>
         <span id="unlockStatus" class="status"></span>
+        <p class="hint" id="secretHint" hidden>Desktop app: after a successful sign-in the passphrase is stored encrypted in the OS keychain (safeStorage), so reloads don't ask for it again.</p>
       </details>
 
       <h2>Folders</h2>
@@ -49,21 +52,26 @@
       <p class="hint">Auto-refresh every 30 s. <button id="refreshBtn" class="mini">Refresh</button></p>
     </div>
 
-    <details id="timingSection" hidden>
-      <summary>Trace timing (Δt &amp; gaps)</summary>
-      <pre id="timingReport" class="raw"></pre>
-    </details>
-
     <details id="geojsonSection" hidden>
       <summary>GeoJSON (trace parcourable avec ← →)</summary>
       <pre id="geojsonRaw" class="raw"></pre>
+    </details>
+
+    <details id="advancedMenu">
+      <summary>⚙ Advanced</summary>
+      <p><button id="advCompareBtn" class="mini">⚖️ Compare phones</button></p>
+      <div id="comparePickers" hidden>
+        <p class="hint">Choose the 2 backup JSON files: the reference (dev phone) and the phone to compare.</p>
+        <label class="hint block">Reference: <input type="file" id="refFile" accept=".json,application/json"></label>
+        <label class="hint block">Compared: <input type="file" id="cmpFile" accept=".json,application/json"></label>
+      </div>
     </details>
   </aside>
   <main id="main">
     <div class="tabs viewtabs">
       <button id="viewMap" class="tab on">🗺 Map</button>
       <button id="viewAnalysis" class="tab">📋 Backup analysis</button>
-      <button id="viewCompare" class="tab">⚖️ Compare phones</button>
+      <button id="viewPhases" class="tab">🧭 Phases</button>
     </div>
     <div id="mapWrap">
     <div id="map">
@@ -82,11 +90,33 @@
     </div><!-- /#map -->
     </div><!-- /#mapWrap -->
     <div id="reportView" class="page" hidden></div>
+    <div id="phasesView" class="page" hidden></div>
     <div id="compareView" class="page" hidden>
-      <p class="hint">Reference (dev phone): <select id="refSelect"></select> · Compared: <select id="backupSelect"></select></p>
+      <p class="hint">
+        Reference: <select id="refSelect"></select> · Compared: <select id="backupSelect"></select>
+        <button id="viewRefBtn" class="mini">👁 show reference</button>
+        <button id="viewCmpBtn" class="mini">👁 show compared</button>
+        <span id="roleBadge" class="badge role"></span>
+      </p>
       <div id="compareTable"></div>
     </div>
   </main>
+  <aside id="rightDock">
+    <div class="dock-head"><h2>Trace &amp; point</h2><button id="rightCollapse" class="collapse" title="Collapse panel">▶</button></div>
+    <div id="modeBadge" class="mode-badge">🔴 murena live</div>
+    <div class="dock-body">
+      <div class="seg">
+        <button id="modeFiltered" class="on">Filtered trace</button>
+        <button id="modeRaw">Raw</button>
+      </div>
+      <button id="rejectedToggle" class="toggle on" disabled>⚠ Rejected points</button>
+      <button id="downloadGeojson" class="toggle" disabled>⬇ Download GeoJSON (decrypted, local)</button>
+      <p class="hint">With the map focused, ← → steps through the selected trace's points. The rejected toggle is only available in raw mode.</p>
+      <div id="pointInfo" class="point-info"><p class="hint">No point selected yet — use ← → or click a map point.</p></div>
+    </div>
+  </aside>
+  <button id="leftTab" class="edge-tab left" title="Show left panel">☰</button>
+  <button id="rightTab" class="edge-tab right" title="Show right panel">☰</button>
   <script src="/vendor/leaflet.js"></script>
   <script src="/bundle.js"></script>
 </body>

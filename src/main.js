@@ -12,6 +12,10 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
 }).addTo(map);
 
+// ← → step through the trace points (see the keydown handler below), so Leaflet's
+// own keyboard panning must not fight it: it would animate the map away from the point.
+map.keyboard.disable();
+
 // When the user pans/zooms the map they take over: no more auto-recentering.
 map.on('dragstart zoomstart', () => { followPosition = false; updateFollowBtn(); });
 function updateFollowBtn() {
@@ -36,7 +40,9 @@ async function refreshScan() {
   renderTree(scanData.tree);
   // Automatically re-decrypts the sealed trace if keystore.sealed changed
   // (the Android app re-seals it at each published position).
-  if (passphrase) {
+  // Only in murena live mode — in import mode the displayed trace must stay
+  // the imported one, not be replaced by the live refresh.
+  if (passphrase && appMode === 'murena') {
     const sealed = findFile(scanData.tree, 'keystore.sealed');
     if (sealed && sealed.mtime !== sealedMtime) {
       try {
@@ -47,7 +53,7 @@ async function refreshScan() {
       } catch (e) { setStatus('Unlock failed: ' + e.message, 'err'); }
     }
   }
-  if (activeStore) await showStore(activeStore);
+  if (activeStore && appMode === 'murena') await showStore(activeStore);
 }
 
 function renderTree(node) {
@@ -132,9 +138,14 @@ function findNode(node, p) {
 /* ---------- map ---------- */
 
 let rawLayerRef = null; // raw-measurements layer of the dual view
-let stepPts = [];        // points currently browsable with ← → (the filtered trace)
+let stepPts = [];        // points currently browsable with ← → (filtered or raw, per viewMode)
 let stepIdx = -1;
 let stepMarker = null;   // map marker of the point selected with ← →
+let viewMode = 'filtered';   // 'filtered' | 'raw' — which trace ← → navigates
+let rejectedOn = true;       // rejected layer visibility (only meaningful in raw mode)
+let filteredPtsArr = [];     // filtered points, sorted by ts (navigation order)
+let rawPtsArr = [];          // raw points, sorted by ts (navigation order in raw mode)
+let filteredTsSet = new Set(); // timestamps present in the filtered trace
 
 function clearTrace() {
   stopReplay();
@@ -142,6 +153,7 @@ function clearTrace() {
   if (rawLayerRef) { map.removeLayer(rawLayerRef); rawLayerRef = null; }
   if (window._rejectedLayer) { map.removeLayer(window._rejectedLayer); window._rejectedLayer = null; }
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
+  if (selCircle) { map.removeLayer(selCircle); selCircle = null; }
   if (window._traceLayerControl) { map.removeControl(window._traceLayerControl); window._traceLayerControl = null; }
 }
 
@@ -221,7 +233,7 @@ function updateReplayLabel() {
   if (!replay) return;
   const pts = replay.pts;
   const i = Math.min(pts.length - 1, Math.floor(replay.pos));
-  $('replayTime').textContent = pts[i].ts ? fmtTs(pts[i].ts) : '';
+  $('replayTime').textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : '';
 }
 
 /** Formats an ISO-8601 UTC timestamp in the browser's local time (handles UTC+1/+2). */
@@ -241,74 +253,207 @@ function escHtml(s) {
 function toPtsLocal(features) {
   return (features || [])
     .filter((f) => f.geometry && f.geometry.type === 'Point' && Array.isArray(f.geometry.coordinates))
-    .map((f) => ({ f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts: f.properties?.timestamp || '', t: Date.parse(f.properties?.timestamp || '') || 0 }))
+    // dts = displayed datetime: a kept (reused) point shows the replaced fix's datetime
+    // (replaced_timestamp) instead of its own stale timestamp.
+    .map((f) => ({ f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts: f.properties?.timestamp || '', dts: f.properties?.replaced_timestamp || f.properties?.timestamp || '', t: Date.parse(f.properties?.timestamp || '') || 0 }))
     .sort((a, b) => a.ts.localeCompare(b.ts));
 }
 
-/** Renders the GeoJSON text view: filtered + raw traces as per-point blocks (highlightable). */
-function renderGeojsonBrowsable(filtered, raw) {
+/** Accuracy circle of the point selected by click / ← → (trace mode). */
+let selCircle = null;
+
+function setSelCircle(p) {
+  if (selCircle) { map.removeLayer(selCircle); selCircle = null; }
+  const acc = p.f.properties?.accuracy_m;
+  if (acc && acc > 0) {
+    selCircle = L.circle([p.lat, p.lon], { radius: acc, color: '#f59e0b', opacity: 0.6, fillOpacity: 0.08 }).addTo(map);
+  }
+}
+
+/** Renders the GeoJSON text view: filtered + raw traces as per-point blocks (highlightable).
+ * Blocks are emitted in navigation order (sorted by ts) so data-idx/data-ridx match ← → steps. */
+function renderGeojsonBrowsable(fPts, rPts) {
   const el = $('geojsonRaw');
   const sec = $('geojsonSection');
   if (!el || !sec) return;
   sec.hidden = false;
-  const fBlocks = (filtered || []).map((f, i) =>
-    `<span class="gj-point" data-idx="${i}">${escHtml(JSON.stringify(f, null, 2))}</span>`);
-  const rBlocks = (raw || []).map((f, i) =>
-    `<span class="gj-point raw-pt" data-ridx="${i}">${escHtml(JSON.stringify(f, null, 2))}</span>`);
+  const fBlocks = (fPts || []).map((p, i) =>
+    `<span class="gj-point" data-idx="${i}">${escHtml(JSON.stringify(p.f, null, 2))}</span>`);
+  const rBlocks = (rPts || []).map((p, i) =>
+    `<span class="gj-point raw-pt" data-ridx="${i}">${escHtml(JSON.stringify(p.f, null, 2))}</span>`);
   el.innerHTML =
-    `<span class="gj-label">// filtered trace — ${(filtered || []).length} pt(s), step with ← → (click a map point to jump here)</span>\n` +
+    `<span class="gj-label f-label"></span>\n` +
     `{\n  "type": "FeatureCollection",\n  "features": [\n${fBlocks.join(',\n')}\n  ]\n}\n\n` +
-    `<span class="gj-label">// raw measurements — ${(raw || []).length} pt(s) (includes rejected points)</span>\n` +
+    `<span class="gj-label r-label"></span>\n` +
     `[\n${rBlocks.join(',\n')}\n]`;
+  updateGjLabels();
 }
 
-/** Highlights a raw point in the GeoJSON view and moves the map to it. */
+/** Updates the GeoJSON section labels to show which section ← → currently steps through. */
+function updateGjLabels() {
+  const fl = document.querySelector('.gj-label.f-label');
+  const rl = document.querySelector('.gj-label.r-label');
+  if (fl) fl.textContent = `// filtered trace — ${filteredPtsArr.length} pt(s)` + (viewMode === 'filtered' ? ' — ← → steps here (click a map point to jump here)' : '');
+  if (rl) rl.textContent = `// raw measurements — ${rawPtsArr.length} pt(s) (includes rejected points)` + (viewMode === 'raw' ? ' — ← → steps here' : '');
+}
+
+/** Points navigable with ← → in the current mode. */
+function currentStepPts() { return viewMode === 'raw' ? rawPtsArr : filteredPtsArr; }
+
+/** Is this raw point absent from the filtered trace (discarded by the filter)? */
+function isRejected(p) { return viewMode === 'raw' && !filteredTsSet.has(p.ts); }
+
+/** Highlights a raw point (map click): switches to raw mode, then steps to it. */
 function selectRaw(i) {
-  const rawPts = toPtsLocal(lastRawFeatures || []);
-  if (!rawPts.length || !map) return;
-  const idx = Math.max(0, Math.min(rawPts.length - 1, i));
-  const p = rawPts[idx];
-  document.querySelectorAll('.gj-point.active').forEach((e) => e.classList.remove('active'));
-  const el = document.querySelector(`.gj-point[data-ridx="${idx}"]`);
-  if (el) { el.classList.add('active'); el.scrollIntoView({ block: 'center' }); }
+  if (!rawPtsArr.length) return;
+  if (viewMode !== 'raw') setViewMode('raw');
+  stepTo(i);
+}
+
+/** Moves the ← → cursor to point i of the CURRENT mode: map marker + GeoJSON highlight + right dock. */
+function stepTo(i) {
+  const pts = currentStepPts();
+  if (!pts.length || !map) return;
+  stepIdx = Math.max(0, Math.min(pts.length - 1, i));
+  const p = pts[stepIdx];
+  const rejected = isRejected(p);
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
-  const rejected = !stepPts.some((q) => q.ts === p.ts);
   stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? '#dc2626' : '#f59e0b', weight: 3, fillColor: rejected ? '#dc2626' : '#f59e0b', fillOpacity: 0.9 })
     .addTo(map)
-    .bindTooltip(`${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED by the filter' : ''), { direction: 'top' });
-  setStatus(`Raw point ${idx + 1}/${rawPts.length} — ${fmtTs(p.ts)}` + (rejected ? ' — rejected by the filter (not in the filtered trace)' : ' — kept in the filtered trace'), rejected ? 'err' : 'ok');
-  map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
-}
-
-/** Moves the ← → cursor to point i: map marker + highlight + scroll in the GeoJSON view. */
-function stepTo(i) {
-  if (!stepPts.length || !map) return;
-  stepIdx = Math.max(0, Math.min(stepPts.length - 1, i));
-  const p = stepPts[stepIdx];
-  if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
-  stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: '#f59e0b', weight: 3, fillColor: '#f59e0b', fillOpacity: 0.9 })
-    .addTo(map)
-    .bindTooltip(`${stepIdx + 1}/${stepPts.length} — ${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : ''), { direction: 'top' });
+    .bindTooltip(`${stepIdx + 1}/${pts.length} — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED' : ''), { direction: 'top' });
+  setSelCircle(p); // accuracy circle of the selected point
   document.querySelectorAll('.gj-point.active').forEach((e) => e.classList.remove('active'));
-  const el = document.querySelector(`.gj-point[data-idx="${stepIdx}"]`);
+  const attr = viewMode === 'raw' ? 'data-ridx' : 'data-idx';
+  const el = document.querySelector(`.gj-point[${attr}="${stepIdx}"]`);
   if (el) {
     el.classList.add('active');
     el.scrollIntoView({ block: 'center' });
   }
-  setStatus(`Point ${stepIdx + 1}/${stepPts.length} — ${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy ±${Math.round(p.f.properties.accuracy_m)} m` : ''), 'ok');
-  map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
+  renderPointInfo(p, rejected);
+  setStatus(`Point ${stepIdx + 1}/${pts.length} (${viewMode}) — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — rejected by the filter' : ''), rejected ? 'err' : 'ok');
+  // Focus the point so the accuracy circle is fully visible: fit the circle's bounds
+  // when there is one, otherwise center on the point at a street-level zoom.
+  if (selCircle) map.flyToBounds(selCircle.getBounds().pad(0.2), { maxZoom: 18 });
+  else map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
+}
+
+/** Fills the right dock with every field of the highlighted GeoJSON feature. */
+function renderPointInfo(p, rejected) {
+  const host = $('pointInfo');
+  if (!host) return;
+  if (!p) { host.innerHTML = '<p class="hint">No point selected yet — use ← → or click a map point.</p>'; return; }
+  const f = p.f || {};
+  const props = f.properties || {};
+  const coords = Array.isArray(f.geometry?.coordinates) ? f.geometry.coordinates : [];
+  const isTs = (k, v) => /timestamp|time|date/i.test(k) && typeof v === 'string' && !isNaN(Date.parse(v));
+  const rows = Object.entries(props).map(([k, v]) =>
+    `<tr><td>${escHtml(k)}</td><td>${isTs(k, v) ? escHtml(fmtTs(v)) : escHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`);
+  if (!rows.length) rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
+  const pts = currentStepPts();
+  let phaseLine = '';
+  if (p.t && lastPhases.length) {
+    const idx = lastPhases.findIndex((ph) => p.t >= ph.t0 && p.t <= ph.t1);
+    if (idx >= 0) {
+      const meta = PHASE_CAT[lastPhases[idx].cat] || { icon: '❓', label: lastPhases[idx].cat };
+      phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} phase #${idx + 1} — ${meta.label}</div>`;
+    }
+  }
+  // Delta time to previous / next point (handles first, last, and single point)
+  let deltaLine = '';
+  if (pts.length > 1 && p.t) {
+    const parts = [];
+    if (stepIdx > 0) {
+      const prev = pts[stepIdx - 1];
+      if (prev.t) parts.push(`← prev: <b>${fmtSec((p.t - prev.t) / 1000)}</b>`);
+    } else {
+      parts.push('← prev: <b>—</b> (first point)');
+    }
+    if (stepIdx < pts.length - 1) {
+      const next = pts[stepIdx + 1];
+      if (next.t) parts.push(`next →: <b>${fmtSec((next.t - p.t) / 1000)}</b>`);
+    } else {
+      parts.push('next →: <b>—</b> (last point)');
+    }
+    deltaLine = `<div class="pt-delta">${parts.join(' &nbsp;·&nbsp; ')}</div>`;
+  } else if (pts.length === 1) {
+    deltaLine = '<div class="pt-delta">single point — no prev/next</div>';
+  }
+  host.innerHTML =
+    `<div class="pt-head"><b>${viewMode === 'raw' ? 'Raw' : 'Filtered'} point ${stepIdx + 1}/${pts.length}</b>` +
+    `<button id="ptRejectedBtn" class="mini ${rejected ? 'rej' : 'ok'}">${rejected ? '⚠ rejected by filter' : '✔ kept in trace'}</button></div>` +
+    phaseLine + deltaLine +
+    `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join('')}</table>`;
+  const b = $('ptRejectedBtn');
+  if (b) b.onclick = () => { if (viewMode === 'raw') setRejectedVisible(!rejectedOn); };
+}
+
+/** Switches the ← → navigation (and GeoJSON highlight) between the filtered and raw traces. */
+function setViewMode(mode) {
+  if (mode === 'raw' && !rawPtsArr.length) { setStatus('No raw points available for this trace', 'err'); return; }
+  viewMode = mode;
+  $('modeFiltered')?.classList.toggle('on', mode === 'filtered');
+  $('modeRaw')?.classList.toggle('on', mode === 'raw');
+  const rt = $('rejectedToggle');
+  if (rt) rt.disabled = mode !== 'raw'; // rejected points only make sense in raw mode
+  if (mode === 'filtered') setRejectedVisible(false);
+  else { setRejectedVisible(rejectedOn); }
+  updateGjLabels();
+  const pts = currentStepPts();
+  if (pts.length) stepTo(pts.length - 1);
+}
+
+/** Shows/hides the rejected-points layer (raw points absent from the filtered trace). */
+function setRejectedVisible(v) {
+  rejectedOn = v;
+  const rt = $('rejectedToggle');
+  if (rt) { rt.classList.toggle('on', v); rt.disabled = viewMode !== 'raw'; }
+  applyRejectedLayer();
+}
+
+function applyRejectedLayer() {
+  const layer = window._rejectedLayer;
+  if (!layer || !map) return;
+  if (viewMode === 'raw' && rejectedOn) { if (!map.hasLayer(layer)) layer.addTo(map); }
+  else if (map.hasLayer(layer)) map.removeLayer(layer);
+}
+
+/**
+ * Downloads the DECRYPTED trace as a local .geojson file (purely local: Blob + object URL,
+ * nothing is sent anywhere). Filtered features first, then raw-only points flagged
+ * with "rejected_by_filter": true so no decrypted point is lost.
+ */
+function downloadGeojson() {
+  if (!filteredPtsArr.length && !rawPtsArr.length) { setStatus('Nothing to download — unlock or import a trace first', 'err'); return; }
+  const feats = filteredPtsArr.map((p) => p.f);
+  const rawOnly = rawPtsArr
+    .filter((p) => !filteredTsSet.has(p.ts))
+    .map((p) => ({ ...p.f, properties: { ...(p.f.properties || {}), rejected_by_filter: true } }));
+  const fc = { type: 'FeatureCollection', exportedAt: new Date().toISOString(), features: [...feats, ...rawOnly] };
+  const blob = new Blob([JSON.stringify(fc, null, 2)], { type: 'application/geo+json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'findme-trace-decrypted.geojson';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  setStatus(`Downloaded findme-trace-decrypted.geojson — ${feats.length} filtered + ${rawOnly.length} raw-only point(s), decrypted locally`, 'ok');
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable)) return;
   if (e.key === 'ArrowRight') { stepTo(stepIdx + 1); e.preventDefault(); }
   else if (e.key === 'ArrowLeft') { stepTo(stepIdx - 1); e.preventDefault(); }
 });
 
 function drawFeatures(features) {
   clearTrace();
-  stepPts = toPtsLocal(features);
-  renderGeojsonBrowsable(features, []);
+  filteredPtsArr = toPtsLocal(features);
+  rawPtsArr = []; // plain GeoJSON import has no raw section
+  filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+  stepPts = filteredPtsArr;
+  renderGeojsonBrowsable(filteredPtsArr, []);
+  if (viewMode !== 'filtered') setViewMode('filtered'); // raw mode is impossible without raw points
+  if ($('downloadGeojson')) $('downloadGeojson').disabled = !filteredPtsArr.length;
+  analyzePhases();
   const pts = stepPts;
   if (!pts.length) return;
   startReplay(pts);
@@ -324,7 +469,7 @@ function drawFeatures(features) {
   const last = pts[pts.length - 1];
   const acc = last.f.properties?.accuracy_m;
   const marker = L.marker([last.lat, last.lon]).addTo(traceLayer);
-  marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+  marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
   if (acc) L.circle([last.lat, last.lon], { radius: acc, color: '#3b82f6', opacity: 0.3, fillOpacity: 0.05 }).addTo(traceLayer);
   traceLayer.addTo(map);
   if (followPosition) {
@@ -347,13 +492,16 @@ let lastRawFeatures = []; // raw features of the current view (for click → Geo
 
 function drawTraceSets(sets) {
   clearTrace();
-  stepPts = toPtsLocal(sets.filtered);
+  filteredPtsArr = toPtsLocal(sets.filtered);
+  rawPtsArr = toPtsLocal(sets.raw || []);
+  filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+  stepPts = currentStepPts();
   lastRawFeatures = sets.raw || [];
-  renderGeojsonBrowsable(sets.filtered, sets.raw);
-  renderTiming(stepPts);
-  const filteredPts = stepPts;
-  const rawPts = toPtsLocal(sets.raw);
-  const filteredTs = new Set(filteredPts.map((p) => p.ts));
+  renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
+  analyzePhases();
+  const filteredPts = filteredPtsArr;
+  const rawPts = rawPtsArr;
+  const filteredTs = filteredTsSet;
 
   // Raw layer (drawn under the filtered one); click → highlight in the GeoJSON view.
   const rawLayer = L.layerGroup();
@@ -381,14 +529,14 @@ function drawTraceSets(sets) {
     L.polyline(latlngs, { color: '#3b82f6', weight: 4, opacity: 0.8 }).addTo(filteredLayer);
     filteredPts.forEach((p, i) => {
       L.circleMarker([p.lat, p.lon], { radius: 4, color: '#1d4ed8', fillOpacity: 0.9 })
-        .bindTooltip(p.ts ? fmtTs(p.ts) : '', { direction: 'top', offset: [0, -6] })
+        .bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : '') + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : ''), { direction: 'top', offset: [0, -6] })
         .on('click', () => stepTo(i))
         .addTo(filteredLayer);
     });
     const last = filteredPts[filteredPts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon]).addTo(filteredLayer);
-    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: '#3b82f6', opacity: 0.3, fillOpacity: 0.05 }).addTo(filteredLayer);
     if (followPosition) {
       const zoom = Math.max(map.getZoom(), 14);
@@ -402,15 +550,16 @@ function drawTraceSets(sets) {
   window._traceLayerControl = L.control.layers(null, {
     'Trace (filtered)': filteredLayer,
     'Raw measurements': rawLayer,
-    'Rejected (filtered out)': rejectedLayer,
   }, { collapsed: false }).addTo(map);
   filteredLayer.addTo(map);
   rawLayer.addTo(map);
-  rejectedLayer.addTo(map);
   traceLayer = filteredLayer;
   rawLayerRef = rawLayer;
   window._rejectedLayer = rejectedLayer;
-  if (filteredPts.length) stepTo(filteredPts.length - 1); // ← → cursor starts on the latest point
+  applyRejectedLayer(); // rejected layer only visible in raw mode (via the right dock toggle)
+  if ($('downloadGeojson')) $('downloadGeojson').disabled = false;
+  const navPts = currentStepPts();
+  if (navPts.length) stepTo(navPts.length - 1); // ← → cursor starts on the latest point of the current mode
 }
 
 /* ---------- unlock ---------- */
@@ -429,6 +578,16 @@ async function unlock() {
     sealedMtime = sealed.mtime;
     setStatus(`Unlocked ✔ — trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (${sealed.path})`, 'ok');
     drawTraceSets(sealedSets);
+    // Desktop (Electron) only: persist the passphrase in the OS keychain so a
+    // reload doesn't ask for it again. Web version: window.electronSecret is
+    // undefined and the passphrase stays memory-only.
+    if (window.electronSecret) {
+      try {
+        await window.electronSecret.set(pass);
+        $('forgetSecretBtn').hidden = false;
+        $('secretHint').hidden = false;
+      } catch (e) { /* OS secret unavailable → memory-only */ }
+    }
   } catch (e) {
     setStatus('Unlock failed: ' + e.message, 'err');
   } finally {
@@ -447,18 +606,46 @@ function findFile(node, name) {
 
 /* ---------- import plaintext GeoJSON ---------- */
 
-async function importGeojson(file) {
-  const text = await file.text();
-  const j = JSON.parse(text);
+async function importGeojsonText(name, j) {
   const features = j.type === 'FeatureCollection' ? j.features : j.type === 'Feature' ? [j] : [];
   drawFeatures(features);
-  setStatus(`${features.length} point(s) imported from ${file.name}`, 'ok');
+  setStatus(`${features.length} point(s) imported from ${name}`, 'ok');
 }
 
 /**
  * Imports a diagnostic backup exported by the Android app (findme-backup-*.json,
  * share sheet): renders device, settings, location providers, events and log tail.
  */
+async function importBackupText(name, j) {
+  if (!j || j.app?.name !== 'FindMe' || !j.exportedAt) {
+    setStatus('Backup import failed: not a FindMe backup (missing app.name/exportedAt)', 'err');
+    return;
+  }
+  const events = j.events || [];
+  backups[name] = j;
+  // Cap stored backups to avoid unbounded memory growth (freeze after many imports)
+  const keys = Object.keys(backups);
+  if (keys.length > 20) {
+    for (const k of keys.slice(0, keys.length - 20)) delete backups[k];
+  }
+  lastImported = name;
+  // Update mode badge with the imported file name
+  const badge = $('modeBadge');
+  if (badge && appMode === 'import') { badge.textContent = `📥 ${name}`; badge.classList.add('import'); }
+  refreshBackupSelectors();
+  renderAnalysis(name);
+  if (Object.keys(backups).length >= 2) renderCompare();
+  // If the backup contains a trace (opt-in category in the app), display it on the map.
+  const filtered = j.traceFiltered || [];
+  const raw = j.traceRaw || [];
+  if (filtered.length || raw.length) {
+    drawTraceSets({ filtered, raw });
+    setStatus(`Backup imported: ${name} — trace displayed (${filtered.length} filtered / ${raw.length} raw pts), ${events.length} events`, 'ok');
+  } else {
+    setStatus(`Backup imported: ${name} (${j.app.version}, ${events.length} events) — no trace in this export`, 'ok');
+  }
+}
+
 async function importBackup(file) {
   const text = await file.text();
   let j;
@@ -466,71 +653,271 @@ async function importBackup(file) {
     setStatus('Backup import failed: not valid JSON (' + e.message + ')', 'err');
     return;
   }
-  if (!j || j.app?.name !== 'FindMe' || !j.exportedAt) {
-    setStatus('Backup import failed: not a FindMe backup (missing app.name/exportedAt)', 'err');
-    return;
-  }
-  const events = j.events || [];
-  backups[file.name] = j;
-  refreshBackupSelectors();
-  renderAnalysis(file.name);
-  if (Object.keys(backups).length >= 2) renderCompare();
-  // If the backup contains a trace (opt-in category in the app), display it on the map.
-  const filtered = j.traceFiltered || [];
-  const raw = j.traceRaw || [];
-  if (filtered.length || raw.length) {
-    drawTraceSets({ filtered, raw });
-    setStatus(`Backup imported: ${file.name} — trace displayed (${filtered.length} filtered / ${raw.length} raw pts), ${events.length} events`, 'ok');
-  } else {
-    setStatus(`Backup imported: ${file.name} (${j.app.version}, ${events.length} events) — no trace in this export`, 'ok');
-  }
+  await importBackupText(file.name, j);
 }
 
-/* ---------- sidebar tabs: Import vs Murena account ---------- */
+/* ---------- import history (Electron desktop only) ----------
+ * Supplied file paths are recorded in userData/import-history.json so past
+ * imports can be recalled with one click (the file is re-read by the main
+ * process). The web version has no access to local paths: section stays hidden. */
+
+async function noteImport(file) {
+  if (!window.electronStore) return;
+  try {
+    const p = window.electronStore.pathForFile(file);
+    if (p) { await window.electronStore.historyAdd(p); renderImportHistory(); }
+  } catch (e) { /* ignore */ }
+}
+
+async function renderImportHistory() {
+  const host = $('importHistory'), sec = $('historySection');
+  if (!host || !sec || !window.electronStore) return;
+  const h = await window.electronStore.historyList();
+  sec.hidden = !h.length;
+  host.innerHTML = h.length
+    ? h.map((p) => `<button class="hist-item" data-path="${escHtml(p)}" title="${escHtml(p)}">${escHtml(p)}</button>`).join('')
+    : '<p class="hint">none yet</p>';
+  host.querySelectorAll('.hist-item').forEach((b) => {
+    b.onclick = async () => {
+      const r = await window.electronStore.readImport(b.dataset.path);
+      if (!r) { setStatus('Cannot read ' + b.dataset.path + ' — moved or deleted?', 'err'); return; }
+      let j;
+      try { j = JSON.parse(r.text); } catch (e) { setStatus('Import failed: not valid JSON (' + e.message + ')', 'err'); return; }
+      if (j && j.app?.name === 'FindMe' && j.exportedAt) await importBackupText(r.name, j);
+      else await importGeojsonText(r.name, j);
+    };
+  });
+}
+
+/* ---------- sidebar toggle: Murena live vs Import backup ---------- */
+
+let appMode = 'murena';   // 'murena' (live refresh on) | 'import' (live refresh stopped)
+let liveTimer = null;     // 30 s auto-refresh, only while in murena mode
+let lastImported = null;  // name of the last imported backup
+
+function startLive() {
+  if (liveTimer) return;
+  refreshScan();
+  liveTimer = setInterval(refreshScan, 30000);
+}
+
+function stopLive() {
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+}
 
 function setupTabs() {
   const ti = $('tabImport'); const tm = $('tabMurena');
   const vi = $('viewImport'); const vm = $('viewMurena');
   if (!ti || !tm || !vi || !vm) return;
-  ti.onclick = () => {
-    ti.classList.add('on'); tm.classList.remove('on');
-    vi.hidden = false; vm.hidden = true;
+  const show = (mode) => {
+    // Immediately clear the existing trace so the map feels responsive
+    // while the new mode's data is being prepared.
+    clearTrace();
+    appMode = mode;
+    ti.classList.toggle('on', mode === 'import');
+    tm.classList.toggle('on', mode === 'murena');
+    vi.hidden = mode !== 'import';
+    vm.hidden = mode !== 'murena';
+    // Mode badge in the right dock: murena live or the imported file name
+    const badge = $('modeBadge');
+    if (badge) {
+      if (mode === 'murena') {
+        badge.textContent = '🔴 murena live';
+        badge.classList.remove('import');
+      } else {
+        badge.textContent = lastImported ? `📥 ${lastImported}` : '📥 import backup';
+        badge.classList.add('import');
+      }
+    }
+    // In murena live mode, only the trace is available — hide the backup
+    // analysis tab (it requires an imported backup with logs/events).
+    const anaTab = $('viewAnalysis');
+    if (anaTab) anaTab.style.display = mode === 'murena' ? 'none' : '';
+    if (mode === 'murena') startLive();
+    else {
+      stopLive(); // import mode: everything displayed concerns the imported file only
+      if (lastImported && backups[lastImported]) displayBackup(lastImported, roleOf(lastImported));
+      else { const gs = $('geojsonSection'); if (gs) gs.hidden = true; analyzePhases(); setStatus('Import mode — load a backup JSON to display it', ''); }
+    }
   };
-  tm.onclick = () => {
-    tm.classList.add('on'); ti.classList.remove('on');
-    vm.hidden = false; vi.hidden = true;
-  };
+  ti.onclick = () => show('import');
+  tm.onclick = () => show('murena');
+  show('murena');
 }
 
+/* ---------- phase analysis of the raw trace (right dock) ---------- */
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function statsOf(arr) {
+  const a = arr.filter((v) => typeof v === 'number' && isFinite(v));
+  if (!a.length) return null;
+  const mean = a.reduce((s, v) => s + v, 0) / a.length;
+  const s = [...a].sort((x, y) => x - y);
+  const median = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+  const sd = Math.sqrt(a.reduce((s, v) => s + (v - mean) ** 2, 0) / a.length);
+  return { mean, median, sd };
+}
+
+const fmtSec = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`);
+const fmtStat = (st, unit) => (st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : '—');
+
 /**
- * Timing analysis of the displayed (filtered) trace: delta-time stats vs the expected
- * interval, and the list of gaps (e.g. device did not wake up → straight line on the map).
+ * Detects phases in the raw trace: each point is categorized (vehicle / walking / stopped)
+ * from its Δt vs the app's interval settings, sanity-checked by speed; consecutive points
+ * of the same category form a phase, short phases are merged into their longest neighbor
+ * so phases stay temporally contiguous. Reports per-phase Δt and accuracy stats, and
+ * compares phase-level median accuracy across categories.
  */
-function renderTiming(pts) {
-  const sec = $('timingSection'), pre = $('timingReport');
-  if (!sec || !pre) return;
-  if (!pts || pts.length < 2) { sec.hidden = true; return; }
-  sec.hidden = false;
-  const dts = [];
-  for (let i = 1; i < pts.length; i++) {
-    const dt = (pts[i].t - pts[i - 1].t) / 1000;
-    if (dt > 0) dts.push(dt);
+const PHASE_CAT = {
+  vehicle: { icon: '🚗', label: 'vehicle', cls: 'cat-vehicle' },
+  walking: { icon: '🚶', label: 'walking', cls: 'cat-walking' },
+  stopped: { icon: '🛑', label: 'stopped', cls: 'cat-stopped' },
+};
+
+let lastPhases = []; // phases of the raw trace (for the point-info panel)
+
+function analyzePhases() {
+  const host = $('phasesView');
+  if (!host) return;
+  const pts = rawPtsArr;
+  if (!pts || pts.length < 3) {
+    host.innerHTML = '<h2>🧭 Phase analysis</h2><p class="hint">Needs at least 3 raw points — unlock the sealed trace or import a backup containing a raw trace.</p>';
+    return;
   }
-  dts.sort((a, b) => a - b);
-  const q = (p) => dts.length ? dts[Math.min(dts.length - 1, Math.floor(dts.length * p))] : 0;
-  const mean = dts.length ? dts.reduce((a, b) => a + b, 0) / dts.length : 0;
-  const gaps = [];
-  for (let i = 1; i < pts.length; i++) {
-    const dt = (pts[i].t - pts[i - 1].t) / 1000;
-    if (dt > 300) gaps.push({ from: pts[i - 1].ts, to: pts[i].ts, dt });
+
+  // Interval settings from the currently selected backup (fallback defaults).
+  const st = backups[$('backupSelect')?.value]?.settings || {};
+  const intervals = [
+    { cat: 'vehicle', dt: Number(st.intervalVehicle) || 60 },
+    { cat: 'walking', dt: Number(st.intervalWalking) || 120 },
+    { cat: 'stopped', dt: Number(st.intervalStopped) || 300 },
+  ];
+
+  // Per-point metrics + category.
+  const rows = pts.map((p, i) => {
+    let dt = 0, speed = 0;
+    if (i > 0) {
+      const q = pts[i - 1];
+      dt = (p.t - q.t) / 1000;
+      speed = dt > 0 ? haversineM(q.lat, q.lon, p.lat, p.lon) / dt : 0;
+    }
+    let cat = 'stopped';
+    if (dt > 0) {
+      let best = intervals[0], bd = Infinity;
+      for (const iv of intervals) { const d = Math.abs(dt - iv.dt); if (d < bd) { bd = d; best = iv; } }
+      cat = best.cat;
+      if (speed > 8) cat = 'vehicle';           // > ~29 km/h: definitely vehicle
+      else if (speed < 0.4) cat = 'stopped';     // ~no movement: stopped
+      else if (cat === 'stopped') cat = 'walking';
+    }
+    return { p, i, dt, speed, acc: p.f.properties?.accuracy_m ?? null, cat };
+  });
+
+  // Segment into contiguous phases of equal category.
+  let phases = [];
+  for (const r of rows) {
+    const last = phases[phases.length - 1];
+    if (last && last.cat === r.cat) last.rows.push(r);
+    else phases.push({ cat: r.cat, rows: [r] });
   }
-  gaps.sort((a, b) => b.dt - a.dt);
-  const fmt = (s) => s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
-  pre.textContent =
-`Timing — ${pts.length} filtered points, ${dts.length} intervals
-Δt: min ${fmt(q(0))} · p50 ${fmt(q(0.5))} · p90 ${fmt(q(0.9))} · max ${fmt(q(1))} · mean ${fmt(mean)}
-(gaps > 5 min mean the device did not record/wake during that period)
-gaps > 5 min: ${gaps.length}${gaps.length ? '\n' + gaps.slice(0, 10).map(g => `  ${fmt(g.dt)}  ${g.from} → ${g.to}`).join('\n') : ''}`;
+  // Merge phases shorter than 3 points into the longest neighbor (keeps continuity),
+  // then combine adjacent phases of the same category — repeat until stable so we
+  // never end up with two same-category phases next to each other.
+  let changed = true;
+  while (changed && phases.length > 1) {
+    changed = false;
+    for (let k = 0; k < phases.length; k++) {
+      if (phases[k].rows.length < 3) {
+        const prev = phases[k - 1], next = phases[k + 1];
+        const t = !prev ? next : !next ? prev : (prev.rows.length >= next.rows.length ? prev : next);
+        t.rows = t === prev ? [...prev.rows, ...phases[k].rows] : [...phases[k].rows, ...next.rows];
+        phases.splice(k, 1);
+        changed = true;
+        break;
+      }
+    }
+    for (let k = 1; k < phases.length; k++) {
+      if (phases[k].cat === phases[k - 1].cat) {
+        phases[k - 1].rows.push(...phases[k].rows);
+        phases.splice(k, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  // Tag phases with their time range and keep them for the point-info panel.
+  for (const ph of phases) {
+    ph.t0 = ph.rows[0].p.t;
+    ph.t1 = ph.rows[ph.rows.length - 1].p.t;
+  }
+  lastPhases = phases;
+
+  // Events falling inside each phase (if the backup supplied timestamps).
+  const evBackup = backups[$('backupSelect')?.value];
+  const evTimes = (evBackup?.events || [])
+    .map((e) => Date.parse(e.t || e.timestamp || e.time || e.date || '') || 0)
+    .filter((t) => t > 0);
+
+  const catPhaseAcc = { vehicle: [], walking: [], stopped: [] };
+  const steps = phases.map((ph, n) => {
+    const dts = ph.rows.slice(1).map((r) => r.dt);
+    const accs = ph.rows.map((r) => r.acc);
+    const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1000 : 0;
+    const stD = statsOf(dts), stA = statsOf(accs);
+    if (stA) catPhaseAcc[ph.cat]?.push(stA.median);
+    const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
+    const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
+    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+    const period = `${new Date(t0).toLocaleString(undefined, { hour12: false })} → ${new Date(t1).toLocaleTimeString(undefined, { hour12: false })}`;
+    // Total distance + mean speed for moving phases (vehicle / walking).
+    let distTxt = '';
+    if (ph.cat === 'vehicle' || ph.cat === 'walking') {
+      let dist = 0;
+      for (let k = 1; k < ph.rows.length; k++) {
+        const a = ph.rows[k - 1].p, b = ph.rows[k].p;
+        dist += haversineM(a.lat, a.lon, b.lat, b.lon);
+      }
+      const meanSpeed = dur > 0 ? dist / dur : 0;
+      distTxt = `<span>distance: <b>${dist >= 1000 ? (dist / 1000).toFixed(2) + ' km' : Math.round(dist) + ' m'}</b> · mean speed: <b>${(meanSpeed * 3.6).toFixed(1)} km/h</b> (${meanSpeed.toFixed(1)} m/s)</span>`;
+    }
+    return `<div class="phase-step ${meta.cls}">
+      <div class="phase-head"><span class="phase-icon">${meta.icon}</span>
+        <b>#${n + 1} ${meta.label}</b>
+        <span class="phase-meta">${ph.rows.length} pts · ${fmtSec(dur)} · ${period}${ev ? ` · ⚡${ev} event(s)` : ''}</span>
+      </div>
+      <div class="phase-stats">
+        <span>Δt mean/med/sd: <b>${fmtStat(stD, 's')}</b></span>
+        <span>accuracy mean/med/sd: <b>${fmtStat(stA, 'm')}</b></span>
+        ${distTxt}
+      </div>
+    </div>`;
+  }).join('');
+
+  const catRows = ['vehicle', 'walking', 'stopped'].map((cat) => {
+    const stA = statsOf(catPhaseAcc[cat]);
+    const meta = PHASE_CAT[cat];
+    return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${catPhaseAcc[cat].length}</td><td>${stA ? stA.median.toFixed(1) + ' m' : '—'}</td><td>${stA ? stA.mean.toFixed(1) + ' m' : '—'}</td></tr>`;
+  }).join('');
+  const withAcc = Object.entries(catPhaseAcc).filter(([, v]) => v.length);
+  const corr = withAcc.length >= 2
+    ? (() => { const s = withAcc.map(([c, v]) => [PHASE_CAT[c].label, statsOf(v).median]).sort((a, b) => a[1] - b[1]); return `Best accuracy: <b>${s[0][0]}</b> (${s[0][1].toFixed(1)} m) — worst: <b>${s[s.length - 1][0]}</b> (${s[s.length - 1][1].toFixed(1)} m).`; })()
+    : 'Not enough phases to correlate category and accuracy.';
+
+  host.innerHTML = `
+    <h2>🧭 Phase analysis — raw trace</h2>
+    <p class="hint">${pts.length} raw points → ${phases.length} phase(s), chronological. Category from Δt vs the app's interval settings (vehicle ${intervals[0].dt}s · walking ${intervals[1].dt}s · stopped ${intervals[2].dt}s${st.intervalVehicle ? '' : ', defaults — import a backup for the real values'}), sanity-checked by speed; short phases merged into neighbours so phases stay temporally contiguous.</p>
+    <div class="card"><h3>Phase-level median accuracy per category</h3>
+      <table class="cmp"><tr><th>Category</th><th>Phases</th><th>Median of phase medians</th><th>Mean of phase medians</th></tr>${catRows}</table>
+      <p>${corr}</p>
+    </div>
+    <div class="timeline">${steps}</div>`;
 }
 
 /* ---------- backup analysis & comparison ---------- */
@@ -586,22 +973,23 @@ function fmtMs(x) { return x >= 1000 ? (x / 1000).toFixed(1) + ' s' : Math.round
 /** Human-readable analysis: what the backup implies for FindMe results. */
 /** Switches the main area between Map / Backup analysis / Compare views. */
 function showView(v) {
-  const mapWrap = $('mapWrap'), rv = $('reportView'), cv = $('compareView');
-  const bMap = $('viewMap'), bAna = $('viewAnalysis'), bCmp = $('viewCompare');
+  const mapWrap = $('mapWrap'), rv = $('reportView'), pv = $('phasesView'), cv = $('compareView');
+  const bMap = $('viewMap'), bAna = $('viewAnalysis'), bPh = $('viewPhases');
   if (!mapWrap || !rv || !cv) return;
   mapWrap.hidden = v !== 'map';
   rv.hidden = v !== 'analysis';
+  if (pv) pv.hidden = v !== 'phases';
   cv.hidden = v !== 'compare';
   bMap && bMap.classList.toggle('on', v === 'map');
   bAna && bAna.classList.toggle('on', v === 'analysis');
-  bCmp && bCmp.classList.toggle('on', v === 'compare');
+  bPh && bPh.classList.toggle('on', v === 'phases');
   if (v === 'map' && map) setTimeout(() => map.invalidateSize(), 50);
 }
 
 function setupViewTabs() {
   $('viewMap') && ($('viewMap').onclick = () => showView('map'));
   $('viewAnalysis') && ($('viewAnalysis').onclick = () => showView('analysis'));
-  $('viewCompare') && ($('viewCompare').onclick = () => showView('compare'));
+  $('viewPhases') && ($('viewPhases').onclick = () => showView('phases'));
 }
 
 const kv = (k, v) => `<div><b>${escHtml(k)}</b></div><div>${escHtml(String(v))}</div>`;
@@ -664,6 +1052,25 @@ function refreshBackupSelectors() {
   if (names.length && $('backupSelect')) $('backupSelect').value = names[names.length - 1];
 }
 
+/** Role of an imported backup in the compare setup: 'reference' or 'compared'. */
+function roleOf(name) {
+  return name && $('refSelect') && name === $('refSelect').value ? 'reference' : 'compared';
+}
+
+/** Displays one imported backup: analysis page + its trace on the map (if any). */
+function displayBackup(name, role) {
+  if (!backups[name]) return;
+  if ($('backupSelect')) $('backupSelect').value = name;
+  renderAnalysis(name); // switches to the analysis page
+  const j = backups[name];
+  const filtered = j.traceFiltered || [], raw = j.traceRaw || [];
+  if (filtered.length || raw.length) drawTraceSets({ filtered, raw });
+  else clearTrace(); // no trace in this export: map simply stays empty, no crash
+  const badge = $('roleBadge');
+  if (badge) badge.textContent = `displaying: ${role || roleOf(name)} — ${name}`;
+  setStatus(`Displaying ${role || roleOf(name)}: ${name}${filtered.length || raw.length ? ` (trace ${filtered.length}/${raw.length} pts)` : ' (no trace in this export)'}`, 'ok');
+}
+
 /** Side-by-side HTML comparison of a backup vs the reference phone (dev phone). */
 function renderCompare() {
   const refName = $('refSelect')?.value;
@@ -714,13 +1121,78 @@ function setStatus(msg, cls) {
 
 $('unlockBtn').onclick = unlock;
 $('refreshBtn').onclick = refreshScan;
-$('geojsonFile').onchange = (e) => e.target.files[0] && importGeojson(e.target.files[0]);
-$('backupFile').onchange = (e) => e.target.files[0] && importBackup(e.target.files[0]);
+$('backupFile').onchange = (e) => { const f = e.target.files[0]; if (f) { noteImport(f); importBackup(f); } };
+
+/* ---------- advanced menu: compare phones ---------- */
+
+$('advCompareBtn').onclick = () => {
+  $('comparePickers').hidden = false;
+  showView('compare');
+  if (Object.keys(backups).length < 2) {
+    const ct = $('compareTable');
+    if (ct) ct.innerHTML = '<p class="hint">Choose the 2 backup JSON files above (reference = dev phone, compared = other phone).</p>';
+  }
+};
+
+async function loadCompareFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  noteImport(f);
+  await importBackup(f);
+  if (Object.keys(backups).length >= 2) { refreshBackupSelectors(); renderCompare(); }
+}
+$('refFile').onchange = (e) => loadCompareFile(e.target);
+$('cmpFile').onchange = (e) => loadCompareFile(e.target);
+$('viewRefBtn').onclick = () => displayBackup($('refSelect').value, 'reference');
+$('viewCmpBtn').onclick = () => displayBackup($('backupSelect').value, 'compared');
 setupTabs();
 setupViewTabs();
-$('backupSelect').onchange = () => { renderAnalysis($('backupSelect').value); renderCompare(); };
+$('backupSelect').onchange = () => { renderAnalysis($('backupSelect').value); renderCompare(); analyzePhases(); };
 $('refSelect').onchange = () => renderCompare();
-$('followBtn').onclick = () => { followPosition = true; updateFollowBtn(); if (sealedSets) drawTraceSets(sealedSets); };
+$('followBtn').onclick = () => { followPosition = true; updateFollowBtn(); if (sealedSets && appMode === 'murena') drawTraceSets(sealedSets); };
 
-refreshScan();
-setInterval(refreshScan, 30000);
+/* ---------- right dock: trace mode + rejected toggle ---------- */
+
+$('modeFiltered').onclick = () => setViewMode('filtered');
+$('modeRaw').onclick = () => setViewMode('raw');
+$('rejectedToggle').onclick = () => setRejectedVisible(!rejectedOn);
+$('downloadGeojson').onclick = downloadGeojson;
+
+/* ---------- collapsible left/right docks ---------- */
+
+function toggleDock(cls) {
+  document.body.classList.toggle(cls);
+  setTimeout(() => map.invalidateSize(), 60); // let the map use the freed space
+}
+$('leftCollapse').onclick = () => toggleDock('left-collapsed');
+$('leftTab').onclick = () => toggleDock('left-collapsed');
+$('rightCollapse').onclick = () => toggleDock('right-collapsed');
+$('rightTab').onclick = () => toggleDock('right-collapsed');
+
+/** Desktop boot: if the OS keychain holds a saved passphrase, sign in automatically. */
+async function boot() {
+  await refreshScan();
+  if (window.electronStore) renderImportHistory();
+  if (window.electronSecret) {
+    try {
+      const r = await window.electronSecret.get();
+      if (r && r.available && r.value) {
+        $('passphrase').value = r.value;
+        $('forgetSecretBtn').hidden = false;
+        $('secretHint').hidden = false;
+        await unlock(); // auto sign-in from the OS keychain
+      }
+    } catch (e) { /* fall back to manual sign-in */ }
+  }
+}
+
+$('forgetSecretBtn').onclick = async () => {
+  if (window.electronSecret) await window.electronSecret.clear();
+  passphrase = null; // stop auto-redecrypt; the trace stays displayed until reload
+  $('passphrase').value = '';
+  $('forgetSecretBtn').hidden = true;
+  setStatus('Saved account forgotten — the passphrase was removed from the OS keychain.', 'ok');
+};
+
+boot();
+// Note: startLive() is called by setupTabs() → show('murena'); no separate timer needed here.
