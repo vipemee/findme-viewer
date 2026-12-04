@@ -12,6 +12,9 @@
  *
  * Usage:  node server.js            (default folder C:\share-murena\FindMe)
  *          FINDME_DATA_DIR=/path FINDME_PORT=8080 node server.js
+ *
+ * The Electron shell (electron/main.cjs) embeds this server in-process
+ * via startServer() instead of spawning `node server.js`.
  */
 'use strict';
 
@@ -20,8 +23,8 @@ const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
 
-const ROOT = path.resolve(process.env.FINDME_DATA_DIR || 'C:\\share-murena\\FindMe');
-const PORT = parseInt(process.env.FINDME_PORT || '8787', 10);
+const DEFAULT_ROOT = path.resolve(process.env.FINDME_DATA_DIR || 'C:\\share-murena\\FindMe');
+const DEFAULT_PORT = parseInt(process.env.FINDME_PORT || '8787', 10);
 const PUBLIC = path.join(__dirname, 'public');
 
 const MIME = {
@@ -36,7 +39,7 @@ const MIME = {
 
 /** Recursively walks the root and describes each folder/file. */
 function scanDir(absDir, relDir) {
-  const node = { name: path.basename(absDir) || ROOT, path: relDir || '.', type: 'dir', children: [] };
+  const node = { name: path.basename(absDir) || DEFAULT_ROOT, path: relDir || '.', type: 'dir', children: [] };
   let entries;
   try {
     entries = fs.readdirSync(absDir, { withFileTypes: true });
@@ -85,61 +88,78 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
-const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://localhost');
+/** Creates the HTTP server bound to a data folder (defaults to DEFAULT_ROOT). */
+function createServer(dataDir) {
+  const root = path.resolve(dataDir || DEFAULT_ROOT);
+  return http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://localhost');
 
-  if (u.pathname === '/api/scan') {
-    try {
-      sendJson(res, 200, { root: ROOT, tree: scanDir(ROOT, '.') });
-    } catch (e) {
-      sendJson(res, 500, { error: String(e.message || e) });
-    }
-    return;
-  }
-
-  if (u.pathname === '/api/file') {
-    const rel = u.searchParams.get('path') || '';
-    const abs = path.resolve(ROOT, '.' + path.sep + rel);
-    // Anti-traversal: the resolved path must stay under the root.
-    if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) {
-      sendJson(res, 403, { error: 'path outside the data folder' });
+    if (u.pathname === '/api/scan') {
+      try {
+        sendJson(res, 200, { root, tree: scanDir(root, '.') });
+      } catch (e) {
+        sendJson(res, 500, { error: String(e.message || e) });
+      }
       return;
+    }
+
+    if (u.pathname === '/api/file') {
+      const rel = u.searchParams.get('path') || '';
+      const abs = path.resolve(root, '.' + path.sep + rel);
+      // Anti-traversal: the resolved path must stay under the root.
+      if (abs !== root && !abs.startsWith(root + path.sep)) {
+        sendJson(res, 403, { error: 'path outside the data folder' });
+        return;
+      }
+      fs.readFile(abs, (err, data) => {
+        if (err) {
+          sendJson(res, 404, { error: String(err.message || err) });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
+        res.end(data);
+      });
+      return;
+    }
+
+    // Static files from public/
+    let p = decodeURIComponent(u.pathname);
+    if (p === '/') p = '/index.html';
+    const abs = path.join(PUBLIC, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
+    if (!abs.startsWith(PUBLIC)) {
+      res.writeHead(403); res.end(); return;
     }
     fs.readFile(abs, (err, data) => {
       if (err) {
-        sendJson(res, 404, { error: String(err.message || err) });
-        return;
+        res.writeHead(404); res.end('not found'); return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.writeHead(200, {
+        'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream',
+        'Cache-Control': 'no-cache', // always serve the latest bundle.js after `npm run build`
+      });
       res.end(data);
     });
-    return;
-  }
-
-  // Static files from public/
-  let p = decodeURIComponent(u.pathname);
-  if (p === '/') p = '/index.html';
-  const abs = path.join(PUBLIC, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
-  if (!abs.startsWith(PUBLIC)) {
-    res.writeHead(403); res.end(); return;
-  }
-  fs.readFile(abs, (err, data) => {
-    if (err) {
-      res.writeHead(404); res.end('not found'); return;
-    }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream',
-      'Cache-Control': 'no-cache', // always serve the latest bundle.js after `npm run build`
-    });
-    res.end(data);
-  });
-});
-
-if (require.main === module) {
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log(`FindMe Viewer — http://127.0.0.1:${PORT}`);
-    console.log(`Data folder: ${ROOT}`);
   });
 }
 
-module.exports = { scanDir, ROOT };
+/**
+ * Starts the server; the promise resolves with the http.Server once listening.
+ * port 0 picks a random free port (used by the Electron shell so it never
+ * clashes with a concurrently running `npm start`).
+ */
+function startServer({ dataDir, port, host } = {}) {
+  const server = createServer(dataDir);
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port != null ? port : DEFAULT_PORT, host || '127.0.0.1', () => resolve(server));
+  });
+}
+
+if (require.main === module) {
+  startServer().then((server) => {
+    console.log(`FindMe Viewer — http://127.0.0.1:${server.address().port}`);
+    console.log(`Data folder: ${DEFAULT_ROOT}`);
+  });
+}
+
+module.exports = { scanDir, createServer, startServer, ROOT: DEFAULT_ROOT, PORT: DEFAULT_PORT };
