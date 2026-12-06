@@ -1580,7 +1580,9 @@ ${rBlocks.join(",\n")}
     </table>`;
   }
   function setStatus(msg, cls) {
-    const s = $("unlockStatus");
+    const s = $("unlockStatus") || $("davStatus");
+    if (!s)
+      return;
     s.textContent = msg;
     s.className = "status " + (cls || "");
   }

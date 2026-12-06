@@ -1549,7 +1549,8 @@ function renderCompare() {
 /* ---------- misc ---------- */
 
 function setStatus(msg, cls) {
-  const s = $('unlockStatus');
+  const s = $('unlockStatus') || $('davStatus'); // unlockStatus was removed from the page
+  if (!s) return;
   s.textContent = msg;
   s.className = 'status ' + (cls || '');
 }
