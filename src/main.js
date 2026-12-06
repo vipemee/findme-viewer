@@ -1618,9 +1618,13 @@ async function doDavConnect(creds) {
     $('davDisconnectBtn').hidden = false;
     setDevTitle('🌐 ' + login + ' — ' + davRoot);
     say('Connected ✔ — ' + j.base);
-    // Credentials stay in MEMORY only at this point — they are written to the OS
-    // keychain (webdav.sealed) ONLY after the pairing succeeds (see renderDoneStep).
+    // Persist credentials at CONNECT time (not only after pairing): Electron → OS
+    // keychain via safeStorage; plain browser → sessionStorage (survives refresh,
+    // cleared when the tab closes). Otherwise a refresh loses the connection.
     lastDavCreds = { server, login, password, root: davRoot };
+    const credJson = JSON.stringify(lastDavCreds);
+    if (window.electronWebdav) window.electronWebdav.set(credJson).catch(() => {});
+    else { try { sessionStorage.setItem('findme.dav', credJson); } catch (e) {} }
     await refreshScan();
     // Folders are NOT displayed yet: only after the pairing completes (renderDoneStep)
     return true;
@@ -1953,6 +1957,15 @@ async function boot() {
         if (c && c.login && c.password) {
           await doDavConnect(c); // silent auto-connect from the OS keychain
         }
+      }
+    } catch (e) { /* manual connect */ }
+  } else {
+    // Browser fallback: sessionStorage survives a refresh of the same tab.
+    try {
+      const s = sessionStorage.getItem('findme.dav');
+      if (s) {
+        const c = JSON.parse(s);
+        if (c && c.login && c.password) await doDavConnect(c);
       }
     } catch (e) { /* manual connect */ }
   }

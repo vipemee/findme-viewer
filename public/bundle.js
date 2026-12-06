@@ -1671,6 +1671,16 @@ ${rBlocks.join(",\n")}
       setDevTitle("\u{1F310} " + login + " \u2014 " + davRoot);
       say("Connected \u2714 \u2014 " + j.base);
       lastDavCreds = { server, login, password, root: davRoot };
+      const credJson = JSON.stringify(lastDavCreds);
+      if (window.electronWebdav)
+        window.electronWebdav.set(credJson).catch(() => {
+        });
+      else {
+        try {
+          sessionStorage.setItem("findme.dav", credJson);
+        } catch (e) {
+        }
+      }
       await refreshScan();
       return true;
     } catch (e) {
@@ -2025,6 +2035,16 @@ ${rBlocks.join(",\n")}
           if (c && c.login && c.password) {
             await doDavConnect(c);
           }
+        }
+      } catch (e) {
+      }
+    } else {
+      try {
+        const s = sessionStorage.getItem("findme.dav");
+        if (s) {
+          const c = JSON.parse(s);
+          if (c && c.login && c.password)
+            await doDavConnect(c);
         }
       } catch (e) {
       }
