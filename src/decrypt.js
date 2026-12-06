@@ -38,7 +38,7 @@ export async function unsealKeystore(sealedBytes, passphrase) {
   } catch (e) {
     // AES-GCM tag mismatch = wrong passphrase (or the blob was sealed with an
     // older Murena password — reset the remembered passphrase in the app Settings).
-    throw new Error('Wrong passphrase. If you recently changed your Murena password, the sealed trace may still use the old one — reset it in the FindMe app (Settings → Reset webapp passphrase) and it will be re-sealed at the next position.');
+    throw new Error('Wrong passphrase for this sealed file (pairing session mismatch — a keystore.sealed.viewer from an older pairing may still be on the phone). Retry the pairing from the phone: FindMe → Settings → “Pair a desktop app…” → scan the new QR.');
   }
   const text = new TextDecoder().decode(plain);
   try {

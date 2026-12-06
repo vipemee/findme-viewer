@@ -164,6 +164,14 @@ table.pt td:first-child { color: #64748b; white-space: nowrap; }
 .phase-mini .phase-meta { color: #64748b; margin-left: auto; }
 .phase-step { cursor: pointer; }
 .phase-step.active { outline: 2px solid #7c3aed; border-radius: 6px; }
+
+/* ---------- motion validation verdicts ---------- */
+.pt-check { font-size: 11px; margin: 6px 0 0; padding: 4px 6px; border-radius: 4px; background: #f1f5f9; color: #475569; }
+.pt-check.confirmed { background: #f0fdf4; color: #166534; }
+.pt-check.suspect { background: #fffbeb; color: #92400e; }
+.pt-check.contradicted { background: #fef2f2; color: #b91c1c; }
+.pt-check.unreliable { background: #f1f5f9; color: #64748b; }
+td.pt-check { font-size: 10px; }
 .pair-code { font-size: 22px; font-weight: 700; letter-spacing: 4px; text-align: center; background: #f1f5f9; border-radius: 6px; padding: 6px; }
 
 /* ---------- pairing modal (centered, step by step) ---------- */

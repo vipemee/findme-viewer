@@ -1736,6 +1736,12 @@ function startPairSession() {
   const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const code = String(Math.floor(100000 + Math.random() * 900000));
   pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: 'wait-key', published: false, done: false, tries: 0, pollTimer: null };
+  // Remove any stale keystore.sealed.viewer from an older pairing, so the wait-seal
+  // poll below cannot pick it up (it would fail with the new session's passphrase).
+  if (scanData) {
+    const stale = findFile(scanData.tree, 'keystore.sealed.viewer');
+    if (stale) davDeleteFile(stale.path).catch(() => {});
+  }
   renderQrStep();
 }
 

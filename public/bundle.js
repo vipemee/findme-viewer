@@ -31,7 +31,7 @@
     try {
       plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
     } catch (e) {
-      throw new Error("Wrong passphrase. If you recently changed your Murena password, the sealed trace may still use the old one \u2014 reset it in the FindMe app (Settings \u2192 Reset webapp passphrase) and it will be re-sealed at the next position.");
+      throw new Error("Wrong passphrase for this sealed file (pairing session mismatch \u2014 a keystore.sealed.viewer from an older pairing may still be on the phone). Retry the pairing from the phone: FindMe \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D \u2192 scan the new QR.");
     }
     const text = new TextDecoder().decode(plain);
     try {
@@ -1788,6 +1788,12 @@ ${rBlocks.join(",\n")}
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const code = String(Math.floor(1e5 + Math.random() * 9e5));
     pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: "wait-key", published: false, done: false, tries: 0, pollTimer: null };
+    if (scanData) {
+      const stale = findFile(scanData.tree, "keystore.sealed.viewer");
+      if (stale)
+        davDeleteFile(stale.path).catch(() => {
+        });
+    }
     renderQrStep();
   }
   function renderQrStep() {
