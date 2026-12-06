@@ -1787,6 +1787,8 @@ function renderDoneStep() {
   if (window.electronWebdav && lastDavCreds) {
     window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {});
   }
+  $('pairModalCancel').hidden = true;
+  $('pairModalClose').hidden = false;
   $('pairModalBody').innerHTML =
     `<p class="pair-step-title">✔ Paired!</p>
      <p class="pair-wait-text">Your phone handed a fresh key to this desktop — the trace is now unlocked

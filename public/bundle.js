@@ -1836,6 +1836,8 @@ ${rBlocks.join(",\n")}
       window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
       });
     }
+    $("pairModalCancel").hidden = true;
+    $("pairModalClose").hidden = false;
     $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2714 Paired!</p>
      <p class="pair-wait-text">Your phone handed a fresh key to this desktop \u2014 the trace is now unlocked
      here (key stored in the OS keychain). Compare the fingerprint shown by the app with the one shown
