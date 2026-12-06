@@ -515,6 +515,15 @@ function renderPointInfo(p, rejected) {
     const meta = PHASE_CAT[mv];
     phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} motion: ${meta.label}</div>`;
   }
+  // Motion validation verdict for this point (derived speed / steps / accuracy vs label)
+  let checkLine = '';
+  {
+    const th = motionThresholds();
+    const vd = motionVerdict(p, stepIdx > 0 ? pts[stepIdx - 1] : null, th);
+    if (vd.v !== 'unknown') {
+      checkLine = `<div class="pt-check ${vd.v}">motion check: <b>${vd.v}</b>${vd.why ? ' — ' + escHtml(vd.why) : ''}</div>`;
+    }
+  }
   // Delta time to previous / next point (handles first, last, and single point)
   let deltaLine = '';
   if (pts.length > 1 && p.t) {
@@ -565,7 +574,7 @@ function renderPointInfo(p, rejected) {
   host.innerHTML =
     `<div class="pt-head"><b>${viewMode === 'raw' ? 'Raw' : 'Filtered'} point ${stepIdx + 1}/${pts.length}</b>` +
     `<button id="ptRejectedBtn" class="mini ${rejected ? 'rej' : 'ok'}">${rejected ? '⚠ rejected by filter' : '✔ kept in trace'}</button></div>` +
-    phaseLine + deltaLine + rejectLine + provLine +
+    phaseLine + checkLine + deltaLine + rejectLine + provLine +
     `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join('')}</table>`;
   const b = $('ptRejectedBtn');
   if (b) b.onclick = () => { if (viewMode === 'raw') setRejectedVisible(!rejectedOn); };
@@ -975,7 +984,7 @@ const fmtSec = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)
 const fmtStat = (st, unit) => (st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : '—');
 
 /**
- * Phase analysis of the raw trace, using the motion type the app publishes on each
+ * Phase analysis of the CURRENT trace (raw = final raw points, filtered = kept points only), using the motion type the app publishes on each
  * point (properties.movement: stopped / walking / vehicle — decided on the phone by
  * MovementStateMachine with hysteresis, so phases are already temporally contiguous).
  * Consecutive points with the same motion type form a phase. Reports per-phase Δt and
@@ -992,20 +1001,70 @@ let lastPhases = [];   // phases of the raw trace (right-dock timeline + phase i
 let phaseLayer = null; // map layer isolating the points of the clicked phase
 let activePhase = -1;  // index of the isolated phase, -1 = none
 
+/** Walking/vehicle speed thresholds (m/s) from the current backup settings, app defaults otherwise. */
+function motionThresholds() {
+  const st = backups[$('backupSelect')?.value]?.settings || {};
+  return {
+    vehicle: Number(st.vehicleSpeedMps) || 3.0,
+    walking: Number(st.walkingSpeedMps) || 0.5,
+  };
+}
+
+/**
+ * App-compatible motion validation for one point, using only properties the app already
+ * stamps: derived speed between consecutive points (fallback speed_mps), steps delta,
+ * accuracy gate, vs the point's movement label and the walking/vehicle thresholds.
+ * Returns { v: 'confirmed'|'suspect'|'contradicted'|'unreliable', why }.
+ */
+function motionVerdict(p, prev, th) {
+  const mv = p.f.properties?.movement;
+  if (!mv) return { v: 'unknown', why: 'no movement property' };
+  const acc = p.f.properties?.accuracy_m ?? null;
+  const prevAcc = prev ? (prev.f.properties?.accuracy_m ?? null) : null;
+  const s = typeof p.f.properties?.steps === 'number' ? p.f.properties.steps : null;
+  // Step counter is independent of GPS accuracy — decisive checks first
+  if (mv === 'stopped' && s != null && s > 0) return { v: 'contradicted', why: `stopped but ${s} step(s) recorded` };
+  let v = null;
+  if (prev && prev.t && p.t > prev.t) v = haversineM(prev.lat, prev.lon, p.lat, p.lon) / ((p.t - prev.t) / 1000);
+  if (v == null && p.f.properties?.speed_mps != null) v = p.f.properties.speed_mps;
+  if (v == null) return { v: 'unreliable', why: 'no speed available' };
+  if (mv === 'walking' && s != null && s > 0 && v < th.vehicle) return { v: 'confirmed', why: `${s} step(s) corroborate walking` };
+  // Accuracy gate: if the accuracy circles overlap, the derived speed is meaningless
+  if (prev && acc != null && prevAcc != null) {
+    const d = haversineM(prev.lat, prev.lon, p.lat, p.lon);
+    if (d < acc + prevAcc) return { v: 'unreliable', why: `accuracy circles overlap (±${Math.round(acc)}+${Math.round(prevAcc)} m > ${Math.round(d)} m)` };
+  }
+  const kmh = (v * 3.6).toFixed(1);
+  switch (mv) {
+    case 'stopped':
+      return v < th.walking ? { v: 'confirmed' } : { v: 'suspect', why: `stopped but moving at ${kmh} km/h` };
+    case 'walking':
+      if (v >= th.vehicle) return { v: 'contradicted', why: `walking but ${kmh} km/h ≥ vehicle threshold` };
+      return v >= th.walking ? { v: 'confirmed' } : { v: 'suspect', why: `low speed ${kmh} km/h, no steps` };
+    case 'vehicle':
+      if (v >= th.vehicle) return { v: 'confirmed' };
+      return { v: 'suspect', why: `vehicle but only ${kmh} km/h` };
+    default:
+      return { v: 'unknown', why: 'unknown label ' + mv };
+  }
+}
+
 function analyzePhases() {
   const host = $('phasesView');
   if (!host) return;
-  // Final (non-provisional) points only — provisional fixes are intermediate coarse
-  // measurements, not real positions.
-  const pts = rawNavPts.length ? rawNavPts : rawPtsArr;
+  // Phase analysis follows the selected trace: raw mode → final raw points (provisional
+  // fixes excluded); filtered mode → the kept (filtered) points only.
+  const pts = viewMode === 'raw' ? (rawNavPts.length ? rawNavPts : rawPtsArr) : filteredPtsArr;
+  const traceLabel = viewMode === 'raw' ? 'raw trace (final points, provisional excluded)' : 'filtered trace (kept points only)';
   if (!pts || pts.length < 3) {
-    host.innerHTML = '<h2>🧭 Phase analysis</h2><p class="hint">Needs at least 3 final raw points — unlock the sealed trace or import a backup containing a raw trace.</p>';
+    host.innerHTML = `<h2>🧭 Phase analysis — ${traceLabel}</h2><p class="hint">Needs at least 3 points in the ${viewMode} trace — unlock the sealed trace or import a backup containing a trace.</p>`;
     return;
   }
 
   // Per-point metrics + motion type as published by the app on each point. Points with
   // no movement property (old traces) inherit the motion of the previous phase.
   let prevCat = null;
+  const th = motionThresholds();
   const rows = pts.map((p, i) => {
     let dt = 0, speed = 0;
     if (i > 0) {
@@ -1016,7 +1075,8 @@ function analyzePhases() {
     const mv = p.f.properties?.movement;
     const cat = PHASE_CAT[mv] ? mv : (prevCat || 'unknown');
     prevCat = cat;
-    return { p, i, dt, speed, acc: p.f.properties?.accuracy_m ?? null, cat };
+    const verdict = motionVerdict(p, i > 0 ? pts[i - 1] : null, th);
+    return { p, i, dt, speed, acc: p.f.properties?.accuracy_m ?? null, cat, verdict };
   });
 
   // Segment into contiguous phases of equal motion type — no merging heuristics needed:
@@ -1080,6 +1140,7 @@ function analyzePhases() {
       <div class="phase-stats">
         <span>Δt mean/med/sd: <b>${fmtStat(stD, 's')}</b></span>
         <span>accuracy mean/med/sd: <b>${fmtStat(stA, 'm')}</b></span>
+        ${(() => { const vs = ph.rows.map((r) => r.verdict.v); const c = vs.filter((x) => x === 'confirmed').length, s = vs.filter((x) => x === 'suspect').length, x = vs.filter((x) => x === 'contradicted').length; return `<span>motion check: <b>${c}/${ph.rows.length} confirmed</b>${s ? `, ${s} suspect` : ''}${x ? `, ${x} contradicted` : ''}</span>`; })()}
         ${distTxt}
       </div>
     </div>`;
@@ -1100,8 +1161,8 @@ function analyzePhases() {
     : 'Not enough phases to correlate motion type and accuracy.';
 
   host.innerHTML = `
-    <h2>🧭 Phase analysis — raw trace</h2>
-    <p class="hint">${pts.length} final raw points (provisional fixes excluded) → ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
+    <h2>🧭 Phase analysis — ${traceLabel}</h2>
+    <p class="hint">${pts.length} point(s) of the ${viewMode} trace → ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
       <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
@@ -1200,6 +1261,7 @@ function showPhaseDetail(n) {
     `<td>${r.i > 0 ? (r.speed * 3.6).toFixed(1) + ' km/h' : '—'}</td>` +
     `<td>${r.i > 0 ? r.dt.toFixed(0) + ' s' : '—'}</td>` +
     `<td>${r.p.f.properties?.sampling_interval_ms != null ? (r.p.f.properties.sampling_interval_ms / 1000) + ' s' : '—'}</td>` +
+    `<td class="pt-check ${r.verdict.v}">${r.verdict.v}${r.verdict.why ? ' (' + escHtml(r.verdict.why) + ')' : ''}</td>` +
     `<td>${r.p.lat.toFixed(5)}, ${r.p.lon.toFixed(5)}</td></tr>`).join('');
   host.innerHTML = `
     <h2>🧭 Phase #${n + 1} — <span class="${meta.cls}">${meta.icon} ${meta.label}</span></h2>
@@ -1213,10 +1275,11 @@ function showPhaseDetail(n) {
       ${kv('accuracy mean/med/sd', fmtStat(stA, 'm'))}
       ${kv('speed median', stS ? (stS.median * 3.6).toFixed(1) + ' km/h' : '—')}
       ${kv('sampling interval median', stI ? stI.median.toFixed(0) + ' s' : '—')}
+      ${(() => { const vs = ph.rows.map((r) => r.verdict); const c = vs.filter((v) => v.v === 'confirmed').length, s = vs.filter((v) => v.v === 'suspect').length, x = vs.filter((v) => v.v === 'contradicted').length, u = vs.filter((v) => v.v === 'unreliable').length; const bad = vs.filter((v) => v.v === 'contradicted' || v.v === 'suspect').map((v) => v.why).filter(Boolean); return kv('motion check', `${c}/${ph.rows.length} confirmed${s ? `, ${s} suspect` : ''}${x ? `, ${x} contradicted` : ''}${u ? `, ${u} unreliable` : ''}` + (bad.length ? ' — ' + bad.slice(0, 3).join('; ') : '')); })()}
     </div></div>
     <div class="card"><h3>Points of this phase (${ph.rows.length})</h3>
       <div class="ev-scroll"><table class="cmp">
-        <tr><th>datetime</th><th>accuracy</th><th>speed</th><th>Δt</th><th>sampling interval</th><th>lat, lon</th></tr>${ptRows}
+        <tr><th>datetime</th><th>accuracy</th><th>speed</th><th>Δt</th><th>sampling interval</th><th>motion check</th><th>lat, lon</th></tr>${ptRows}
       </table></div>
     </div>`;
   const rb = $('phaseResetBtn');
@@ -1768,9 +1831,16 @@ async function pollPairing() {
       return;
     }
     if (!pairing.viewerSealedPath) {
-      const sealed = scanData && findFile(scanData.tree, 'keystore.sealed');
-      if (sealed) pairing.viewerSealedPath = sealed.path + '.viewer';
-      else return; // no device yet — keep waiting
+      // The phone publishes keystore.sealed.VIEWER only (keystore.sealed itself is no
+      // longer published): locate the viewer copy directly, or derive it from any
+      // store folder (one containing pos.bin / a pos/ subfolder).
+      const viewerSealed = scanData && findFile(scanData.tree, 'keystore.sealed.viewer');
+      if (viewerSealed) pairing.viewerSealedPath = viewerSealed.path;
+      else {
+        const pos = scanData && findFile(scanData.tree, 'pos.bin');
+        if (pos) pairing.viewerSealedPath = pos.path.slice(0, -'pos.bin'.length) + 'keystore.sealed.viewer';
+        else return; // no device yet — keep waiting
+      }
     }
     const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(pairing.viewerSealedPath));
     if (r.status === 404) return; // phone has not published yet — keep waiting
