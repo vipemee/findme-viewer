@@ -34,22 +34,21 @@
     <div id="viewMurena">
       <p class="root" id="rootPath">loading…</p>
 
-      <details open>
-        <summary>Sign in (end-to-end encrypted)</summary>
-        <p class="hint">Enter your <b>Murena password</b>: the sealed-trace key
-        (<code>keystore.sealed</code>) is derived from it <b>locally</b> in your browser —
-        no network request, the password never leaves this page (Nextcloud E2E model).</p>
-        <input type="text" id="accountEmail" placeholder="Murena e-mail" autocomplete="off">
-        <input type="password" id="passphrase" placeholder="Murena password" autocomplete="off">
-        <button id="unlockBtn">Sign in</button>
-        <button id="forgetSecretBtn" class="mini" hidden title="Remove the passphrase saved in the OS keychain">🗑 Forget saved account</button>
-        <span id="unlockStatus" class="status"></span>
-        <p class="hint" id="secretHint" hidden>Desktop app: after a successful sign-in the passphrase is stored encrypted in the OS keychain (safeStorage), so reloads don't ask for it again.</p>
-      </details>
+      <p class="hint">No passphrase to type here: pair this desktop with your phone and the
+      trace opens automatically. Nothing is sent anywhere except map tiles and the WebDAV calls
+      to your own Murena account.</p>
+      <p>
+        <button id="pairBtn" class="mini">🔗 Pair this desktop with my phone</button>
+        <button id="davDisconnectBtn" class="mini" hidden>Disconnect</button>
+      </p>
+      <span id="davStatus" class="status"></span>
 
-      <h2>Folders</h2>
-      <div id="tree" class="tree">loading…</div>
-      <p class="hint">Auto-refresh every 30 s. <button id="refreshBtn" class="mini">Refresh</button></p>
+      <div id="foldersSection" hidden>
+        <h2>Folders</h2>
+        <p class="hint block">Device: <select id="deviceSelect"></select></p>
+        <div id="tree" class="tree">loading…</div>
+        <p class="hint">Auto-refresh every 30 s. <button id="refreshBtn" class="mini">Refresh</button></p>
+      </div>
     </div>
 
     <details id="geojsonSection" hidden>
@@ -59,6 +58,7 @@
 
     <details id="advancedMenu">
       <summary>⚙ Advanced</summary>
+      <p><button id="forgetSecretBtn" class="mini" hidden title="Remove the passphrase saved in the OS keychain">🗑 Forget saved account</button></p>
       <p><button id="advCompareBtn" class="mini">⚖️ Compare phones</button></p>
       <div id="comparePickers" hidden>
         <p class="hint">Choose the 2 backup JSON files: the reference (dev phone) and the phone to compare.</p>
@@ -68,6 +68,7 @@
     </details>
   </aside>
   <main id="main">
+    <div id="devTitle" class="dev-title" hidden></div>
     <div class="tabs viewtabs">
       <button id="viewMap" class="tab on">🗺 Map</button>
       <button id="viewAnalysis" class="tab">📋 Backup analysis</button>
@@ -113,11 +114,24 @@
       <button id="downloadGeojson" class="toggle" disabled>⬇ Download GeoJSON (decrypted, local)</button>
       <p class="hint">With the map focused, ← → steps through the selected trace's points. The rejected toggle is only available in raw mode.</p>
       <div id="pointInfo" class="point-info"><p class="hint">No point selected yet — use ← → or click a map point.</p></div>
+      <div id="phaseTimeline" class="phase-timeline"></div>
     </div>
   </aside>
   <button id="leftTab" class="edge-tab left" title="Show left panel">☰</button>
   <button id="rightTab" class="edge-tab right" title="Show right panel">☰</button>
+  <div id="pairModal" class="modal-overlay" hidden>
+    <div class="modal-card">
+      <h2>🔗 Pair this desktop with your phone</h2>
+      <div id="pairModalBody"></div>
+      <p class="modal-actions">
+        <button id="pairModalCancel" class="mini">✖ Cancel</button>
+        <button id="pairModalClose" class="mini" hidden>Close</button>
+      </p>
+    </div>
+  </div>
   <script src="/vendor/leaflet.js"></script>
+  <script src="/vendor/qrcode.min.js"></script>
+  <script src="/vendor/x25519.js"></script>
   <script src="/bundle.js"></script>
 </body>
 </html>

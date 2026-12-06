@@ -72,22 +72,39 @@
   }
   var traceLayer = null;
   var sealedSets = null;
+  var sealedMeta = null;
+  var sealedPathUsed = null;
+  var sealedCache = {};
   var passphrase = null;
   var sealedMtime = null;
   var followPosition = true;
   var scanData = null;
   var activeStore = null;
+  var davConnected = false;
+  var davRoot = "FindMe";
+  var lastDavCreds = null;
   async function refreshScan() {
-    const r = await fetch("/api/scan");
+    if (!davConnected) {
+      scanData = { root: "(not connected)", tree: { name: "", path: ".", type: "dir", children: [] } };
+      $("rootPath").textContent = scanData.root;
+      renderTree(scanData.tree);
+      renderDeviceSelect();
+      hideFolders();
+      setStatus("Pair this desktop with your phone (\u{1F517}) to connect to your Murena workspace and see the trace.", "");
+      return;
+    }
+    const r = await fetch("/api/webdav/scan?path=" + encodeURIComponent(davRoot));
     scanData = await r.json();
     $("rootPath").textContent = scanData.root;
     renderTree(scanData.tree);
+    renderDeviceSelect();
     if (passphrase && appMode === "murena") {
       const sealed = findFile(scanData.tree, "keystore.sealed");
-      if (sealed && sealed.mtime !== sealedMtime) {
+      if (sealed && sealed.mtime !== sealedMtime && !activeStore) {
         try {
           sealedSets = traceSets(await unsealKeystore(await fetchFile(sealed.path), passphrase));
           sealedMtime = sealed.mtime;
+          sealedPathUsed = sealed.path;
           drawTraceSets(sealedSets);
           setStatus(`Unlocked \u2714 \u2014 trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (updated ${fmtTs(sealedMtime)})`, "ok");
         } catch (e) {
@@ -111,8 +128,8 @@
     if (node.type === "dir") {
       label.textContent = "\u{1F4C1} " + node.name;
       li.className = "dir";
-      if (depth === 1) {
-        label.title = "Click to show this folder on the map";
+      if ((node.children || []).some((c) => c.name === "keystore.sealed" || c.name === "pos.bin" || c.type === "dir" && c.name === "pos")) {
+        label.title = "Click to show this device on the map";
         label.onclick = () => selectStore(node.path);
       }
     } else {
@@ -137,13 +154,47 @@
     ul.appendChild(li);
     return ul;
   }
+  function deviceTitle(storePath) {
+    const d = sealedMeta && sealedMeta.device;
+    const model = d && [d.manufacturer, d.model].filter(Boolean).join(" ");
+    return model || (storePath.split("/").pop() || storePath);
+  }
+  function setDevTitle(t) {
+    const el = $("devTitle");
+    if (!el)
+      return;
+    el.textContent = t || "";
+    el.hidden = !t;
+  }
+  function collectStores(node, out = []) {
+    if (node.type === "dir") {
+      if ((node.children || []).some((c) => c.name === "keystore.sealed" || c.name === "pos.bin" || c.type === "dir" && c.name === "pos"))
+        out.push(node.path);
+      for (const c of node.children || [])
+        collectStores(c, out);
+    }
+    return out;
+  }
+  function renderDeviceSelect() {
+    const sel = $("deviceSelect");
+    if (!sel || !scanData)
+      return;
+    const stores = collectStores(scanData.tree);
+    sel.innerHTML = stores.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("");
+    if (activeStore && stores.includes(activeStore))
+      sel.value = activeStore;
+  }
   function selectStore(p) {
     activeStore = p;
+    setDevTitle("\u{1F534} " + deviceTitle(p));
+    const sel = $("deviceSelect");
+    if (sel && [...sel.options].some((o) => o.value === p))
+      sel.value = p;
     document.querySelectorAll(".tree .label.active").forEach((e) => e.classList.remove("active"));
     showStore(p);
   }
   async function fetchFile(p) {
-    const r = await fetch("/api/file?path=" + encodeURIComponent(p));
+    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p));
     if (!r.ok)
       throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
@@ -154,6 +205,26 @@
     const storeNode = findNode(scanData.tree, storePath);
     if (!storeNode)
       return;
+    const localSealed = findFile(storeNode, "keystore.sealed");
+    if (passphrase && localSealed) {
+      let entry = sealedCache[storePath];
+      if (!entry || entry.mtime !== localSealed.mtime) {
+        try {
+          const env = await unsealKeystore(await fetchFile(localSealed.path), passphrase);
+          sealedMeta = env;
+          entry = { mtime: localSealed.mtime, sets: traceSets(env) };
+          sealedCache[storePath] = entry;
+        } catch (e) {
+          setStatus(`Unlock failed for ${storePath}: ${e.message}`, "err");
+          return;
+        }
+      }
+      sealedSets = entry.sets;
+      sealedPathUsed = localSealed.path;
+      drawTraceSets(sealedSets);
+      setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) from ${localSealed.path} \u2014 device ${storePath}`, "ok");
+      return;
+    }
     if (!sealedSets) {
       setStatus("Folder " + storePath + ": MLS-encrypted blobs \u2014 sign in with your Murena password to read the trace.", "err");
       return;
@@ -180,8 +251,18 @@
   var filteredPtsArr = [];
   var rawPtsArr = [];
   var filteredTsSet = /* @__PURE__ */ new Set();
+  var rejectedCauseMap = /* @__PURE__ */ new Map();
+  var rawNavPts = [];
+  var provGroups = /* @__PURE__ */ new Map();
+  var rawIdxOf = /* @__PURE__ */ new Map();
   function clearTrace() {
     stopReplay();
+    rejectedCauseMap.clear();
+    activePhase = -1;
+    if (phaseLayer && map) {
+      map.removeLayer(phaseLayer);
+      phaseLayer = null;
+    }
     if (traceLayer) {
       map.removeLayer(traceLayer);
       traceLayer = null;
@@ -353,16 +434,88 @@ ${rBlocks.join(",\n")}
       rl.textContent = `// raw measurements \u2014 ${rawPtsArr.length} pt(s) (includes rejected points)` + (viewMode === "raw" ? " \u2014 \u2190 \u2192 steps here" : "");
   }
   function currentStepPts() {
-    return viewMode === "raw" ? rawPtsArr : filteredPtsArr;
+    return viewMode === "raw" ? rawNavPts : filteredPtsArr;
+  }
+  function isProvisional(p) {
+    return !!p.f.properties?.provisional;
+  }
+  function buildRawNav() {
+    rawNavPts = [];
+    provGroups = /* @__PURE__ */ new Map();
+    rawIdxOf = new Map(rawPtsArr.map((p, i) => [p, i]));
+    let pending = [];
+    for (const p of rawPtsArr) {
+      if (isProvisional(p)) {
+        pending.push(p);
+        continue;
+      }
+      rawNavPts.push(p);
+      if (pending.length) {
+        provGroups.set(p.ts, pending);
+        pending = [];
+      }
+    }
+    if (pending.length && rawNavPts.length) {
+      const last = rawNavPts[rawNavPts.length - 1].ts;
+      provGroups.set(last, (provGroups.get(last) || []).concat(pending));
+    }
   }
   function isRejected(p) {
     return viewMode === "raw" && !filteredTsSet.has(p.ts);
+  }
+  function computeRejectedCauses() {
+    rejectedCauseMap.clear();
+    if (!rawPtsArr.length || !filteredPtsArr.length)
+      return;
+    let j = -1;
+    for (const rp of rawPtsArr) {
+      if (filteredTsSet.has(rp.ts))
+        continue;
+      while (j + 1 < filteredPtsArr.length && filteredPtsArr[j + 1].ts <= rp.ts)
+        j++;
+      const ref = j >= 0 ? filteredPtsArr[j] : null;
+      rejectedCauseMap.set(rp.ts, { ref, distM: ref ? haversineM(ref.lat, ref.lon, rp.lat, rp.lon) : null });
+    }
+  }
+  function rejectionCause(p) {
+    const hit = rejectedCauseMap.get(p.ts);
+    if (hit)
+      return hit;
+    let ref = null;
+    for (let k = filteredPtsArr.length - 1; k >= 0; k--) {
+      if (filteredPtsArr[k].ts <= p.ts) {
+        ref = filteredPtsArr[k];
+        break;
+      }
+    }
+    const cause = { ref, distM: ref ? haversineM(ref.lat, ref.lon, p.lat, p.lon) : null };
+    rejectedCauseMap.set(p.ts, cause);
+    return cause;
   }
   function selectRaw(i) {
     if (!rawPtsArr.length)
       return;
     if (viewMode !== "raw")
       setViewMode("raw");
+    const p = rawPtsArr[i];
+    let target = p;
+    if (isProvisional(p)) {
+      for (let k = i + 1; k < rawPtsArr.length; k++) {
+        if (!isProvisional(rawPtsArr[k])) {
+          target = rawPtsArr[k];
+          break;
+        }
+      }
+      if (target === p && rawNavPts.length)
+        target = rawNavPts[rawNavPts.length - 1];
+    }
+    const ni = rawNavPts.indexOf(target);
+    if (ni >= 0)
+      stepTo(ni);
+  }
+  function userStepTo(i) {
+    followPosition = false;
+    updateFollowBtn();
     stepTo(i);
   }
   function stepTo(i) {
@@ -376,11 +529,12 @@ ${rBlocks.join(",\n")}
       map.removeLayer(stepMarker);
       stepMarker = null;
     }
-    stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? "#dc2626" : "#f59e0b", weight: 3, fillColor: rejected ? "#dc2626" : "#f59e0b", fillOpacity: 0.9 }).addTo(map).bindTooltip(`${stepIdx + 1}/${pts.length} \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 REJECTED" : ""), { direction: "top" });
+    stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? "#dc2626" : "#f59e0b", weight: 3, fillColor: rejected ? "#dc2626" : "#f59e0b", fillOpacity: 0.9 }).addTo(map).bindTooltip(`${stepIdx + 1}/${pts.length} \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 REJECTED" : "") + (viewMode === "raw" && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ""), { direction: "top" });
     setSelCircle(p);
     document.querySelectorAll(".gj-point.active").forEach((e) => e.classList.remove("active"));
     const attr = viewMode === "raw" ? "data-ridx" : "data-idx";
-    const el = document.querySelector(`.gj-point[${attr}="${stepIdx}"]`);
+    const ridx = viewMode === "raw" ? rawIdxOf.get(p) ?? stepIdx : stepIdx;
+    const el = document.querySelector(`.gj-point[${attr}="${ridx}"]`);
     if (el) {
       el.classList.add("active");
       el.scrollIntoView({ block: "center" });
@@ -409,12 +563,10 @@ ${rBlocks.join(",\n")}
       rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
     const pts = currentStepPts();
     let phaseLine = "";
-    if (p.t && lastPhases.length) {
-      const idx = lastPhases.findIndex((ph) => p.t >= ph.t0 && p.t <= ph.t1);
-      if (idx >= 0) {
-        const meta = PHASE_CAT[lastPhases[idx].cat] || { icon: "\u2753", label: lastPhases[idx].cat };
-        phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} phase #${idx + 1} \u2014 ${meta.label}</div>`;
-      }
+    const mv = props.movement;
+    if (mv && PHASE_CAT[mv]) {
+      const meta = PHASE_CAT[mv];
+      phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} motion: ${meta.label}</div>`;
     }
     let deltaLine = "";
     if (pts.length > 1 && p.t) {
@@ -437,7 +589,24 @@ ${rBlocks.join(",\n")}
     } else if (pts.length === 1) {
       deltaLine = '<div class="pt-delta">single point \u2014 no prev/next</div>';
     }
-    host.innerHTML = `<div class="pt-head"><b>${viewMode === "raw" ? "Raw" : "Filtered"} point ${stepIdx + 1}/${pts.length}</b><button id="ptRejectedBtn" class="mini ${rejected ? "rej" : "ok"}">${rejected ? "\u26A0 rejected by filter" : "\u2714 kept in trace"}</button></div>` + phaseLine + deltaLine + `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join("")}</table>`;
+    let rejectLine = "";
+    if (rejected) {
+      const cause = rejectionCause(p);
+      if (cause && cause.ref) {
+        const r = cause.ref;
+        rejectLine = `<div class="pt-reject">\u26A0 rejected vs kept point <b>${escHtml(fmtTs(r.dts || r.ts))}</b>` + (r.f.properties?.accuracy_m ? ` (\xB1${Math.round(r.f.properties.accuracy_m)} m)` : "") + ` \u2014 distance <b>${cause.distM >= 1e3 ? (cause.distM / 1e3).toFixed(2) + " km" : Math.round(cause.distM) + " m"}</b></div>`;
+      } else {
+        rejectLine = '<div class="pt-reject">\u26A0 rejected \u2014 no previous kept point to compare against</div>';
+      }
+    }
+    let provLine = "";
+    if (viewMode === "raw" && !isProvisional(p)) {
+      const provs = provGroups.get(p.ts) || [];
+      if (provs.length) {
+        provLine = `<div class="pt-prov"><b>${provs.length} provisional fix${provs.length > 1 ? "es" : ""} before this final point:</b>` + provs.map((q) => `<div class="pt-prov-item">\xB7 ${escHtml(fmtTs(q.dts || q.ts))}` + (q.f.properties?.accuracy_m ? ` \xB1${Math.round(q.f.properties.accuracy_m)} m` : "") + ` \u2014 ${haversineM(q.lat, q.lon, p.lat, p.lon) >= 1e3 ? (haversineM(q.lat, q.lon, p.lat, p.lon) / 1e3).toFixed(2) + " km" : Math.round(haversineM(q.lat, q.lon, p.lat, p.lon)) + " m"} from final` + (isRejected(q) ? " \xB7 rejected" : "") + `</div>`).join("") + `</div>`;
+      }
+    }
+    host.innerHTML = `<div class="pt-head"><b>${viewMode === "raw" ? "Raw" : "Filtered"} point ${stepIdx + 1}/${pts.length}</b><button id="ptRejectedBtn" class="mini ${rejected ? "rej" : "ok"}">${rejected ? "\u26A0 rejected by filter" : "\u2714 kept in trace"}</button></div>` + phaseLine + deltaLine + rejectLine + provLine + `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join("")}</table>`;
     const b = $("ptRejectedBtn");
     if (b)
       b.onclick = () => {
@@ -446,8 +615,8 @@ ${rBlocks.join(",\n")}
       };
   }
   function setViewMode(mode) {
-    if (mode === "raw" && !rawPtsArr.length) {
-      setStatus("No raw points available for this trace", "err");
+    if (mode === "raw" && !rawNavPts.length) {
+      setStatus(rawPtsArr.length ? "No final raw points available (only provisional fixes) for this trace" : "No raw points available for this trace", "err");
       return;
     }
     viewMode = mode;
@@ -461,10 +630,30 @@ ${rBlocks.join(",\n")}
     else {
       setRejectedVisible(rejectedOn);
     }
+    clearPhase();
+    syncModeLayers();
     updateGjLabels();
     const pts = currentStepPts();
     if (pts.length)
       stepTo(pts.length - 1);
+  }
+  function syncModeLayers() {
+    if (!map)
+      return;
+    const showFiltered = viewMode === "filtered";
+    if (traceLayer) {
+      if (showFiltered && !map.hasLayer(traceLayer))
+        traceLayer.addTo(map);
+      if (!showFiltered && map.hasLayer(traceLayer))
+        map.removeLayer(traceLayer);
+    }
+    if (rawLayerRef) {
+      if (!showFiltered && !map.hasLayer(rawLayerRef))
+        rawLayerRef.addTo(map);
+      if (showFiltered && map.hasLayer(rawLayerRef))
+        map.removeLayer(rawLayerRef);
+    }
+    applyRejectedLayer();
   }
   function setRejectedVisible(v) {
     rejectedOn = v;
@@ -517,6 +706,9 @@ ${rBlocks.join(",\n")}
     filteredPtsArr = toPtsLocal(features);
     rawPtsArr = [];
     filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+    rawNavPts = [];
+    provGroups = /* @__PURE__ */ new Map();
+    rawIdxOf = /* @__PURE__ */ new Map();
     stepPts = filteredPtsArr;
     renderGeojsonBrowsable(filteredPtsArr, []);
     if (viewMode !== "filtered")
@@ -551,9 +743,12 @@ ${rBlocks.join(",\n")}
   var lastRawFeatures = [];
   function drawTraceSets(sets) {
     clearTrace();
+    showFolders();
     filteredPtsArr = toPtsLocal(sets.filtered);
     rawPtsArr = toPtsLocal(sets.raw || []);
     filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+    computeRejectedCauses();
+    buildRawNav();
     stepPts = currentStepPts();
     lastRawFeatures = sets.raw || [];
     renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
@@ -563,7 +758,11 @@ ${rBlocks.join(",\n")}
     const filteredTs = filteredTsSet;
     const rawLayer = L.layerGroup();
     rawPts.forEach((p, i) => {
-      L.circleMarker([p.lat, p.lon], { radius: 3, color: "#d97706", fillOpacity: 0.7 }).bindTooltip(`raw ${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] }).on("click", () => selectRaw(i)).addTo(rawLayer);
+      L.circleMarker([p.lat, p.lon], { radius: 3, color: "#d97706", fillOpacity: 0.7 }).bindTooltip(`raw ${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] }).on("click", () => {
+        followPosition = false;
+        updateFollowBtn();
+        selectRaw(i);
+      }).addTo(rawLayer);
     });
     const rejectedLayer = L.layerGroup();
     rawPts.forEach((p) => {
@@ -576,7 +775,7 @@ ${rBlocks.join(",\n")}
       const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
       L.polyline(latlngs, { color: "#3b82f6", weight: 4, opacity: 0.8 }).addTo(filteredLayer);
       filteredPts.forEach((p, i) => {
-        L.circleMarker([p.lat, p.lon], { radius: 4, color: "#1d4ed8", fillOpacity: 0.9 }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] }).on("click", () => stepTo(i)).addTo(filteredLayer);
+        L.circleMarker([p.lat, p.lon], { radius: 4, color: "#1d4ed8", fillOpacity: 0.9 }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] }).on("click", () => userStepTo(i)).addTo(filteredLayer);
       });
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
@@ -592,49 +791,50 @@ ${rBlocks.join(",\n")}
         map.fitBounds(L.polyline(all).getBounds().pad(0.2));
       }
     }
-    window._traceLayerControl = L.control.layers(null, {
-      "Trace (filtered)": filteredLayer,
-      "Raw measurements": rawLayer
-    }, { collapsed: false }).addTo(map);
-    filteredLayer.addTo(map);
-    rawLayer.addTo(map);
     traceLayer = filteredLayer;
     rawLayerRef = rawLayer;
     window._rejectedLayer = rejectedLayer;
-    applyRejectedLayer();
+    syncModeLayers();
     if ($("downloadGeojson"))
       $("downloadGeojson").disabled = false;
     const navPts = currentStepPts();
     if (navPts.length)
       stepTo(navPts.length - 1);
   }
-  async function unlock() {
-    const pass = $("passphrase").value;
+  async function unlock(passArg) {
+    const pass = passArg || $("passphrase") && $("passphrase").value;
     if (!pass)
       return;
-    $("unlockBtn").disabled = true;
+    if ($("unlockBtn"))
+      $("unlockBtn").disabled = true;
     try {
       const sealed = findFile(scanData.tree, "keystore.sealed");
       if (!sealed)
         throw new Error("keystore.sealed not found in " + scanData.root + " \u2014 export it from the Android app (Settings)");
       const bytes = await fetchFile(sealed.path);
-      sealedSets = traceSets(await unsealKeystore(bytes, pass));
+      const env = await unsealKeystore(bytes, pass);
+      sealedMeta = env;
+      sealedSets = traceSets(env);
       passphrase = pass;
       sealedMtime = sealed.mtime;
+      sealedPathUsed = sealed.path;
       setStatus(`Unlocked \u2714 \u2014 trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (${sealed.path})`, "ok");
       drawTraceSets(sealedSets);
       if (window.electronSecret) {
         try {
           await window.electronSecret.set(pass);
-          $("forgetSecretBtn").hidden = false;
-          $("secretHint").hidden = false;
+          if ($("forgetSecretBtn"))
+            $("forgetSecretBtn").hidden = false;
+          if ($("secretHint"))
+            $("secretHint").hidden = false;
         } catch (e) {
         }
       }
     } catch (e) {
       setStatus("Unlock failed: " + e.message, "err");
     } finally {
-      $("unlockBtn").disabled = false;
+      if ($("unlockBtn"))
+        $("unlockBtn").disabled = false;
     }
   }
   function findFile(node, name) {
@@ -670,6 +870,8 @@ ${rBlocks.join(",\n")}
       badge.textContent = `\u{1F4E5} ${name}`;
       badge.classList.add("import");
     }
+    if (appMode === "import")
+      setDevTitle(backupTitle(name, j));
     refreshBackupSelectors();
     renderAnalysis(name);
     if (Object.keys(backups).length >= 2)
@@ -776,13 +978,15 @@ ${rBlocks.join(",\n")}
       const anaTab = $("viewAnalysis");
       if (anaTab)
         anaTab.style.display = mode === "murena" ? "none" : "";
-      if (mode === "murena")
+      if (mode === "murena") {
+        setDevTitle(activeStore ? "\u{1F534} " + deviceTitle(activeStore) : "\u{1F534} murena live");
         startLive();
-      else {
+      } else {
         stopLive();
         if (lastImported && backups[lastImported])
           displayBackup(lastImported, roleOf(lastImported));
         else {
+          setDevTitle("\u{1F4E5} import backup");
           const gs = $("geojsonSection");
           if (gs)
             gs.hidden = true;
@@ -816,24 +1020,22 @@ ${rBlocks.join(",\n")}
   var PHASE_CAT = {
     vehicle: { icon: "\u{1F697}", label: "vehicle", cls: "cat-vehicle" },
     walking: { icon: "\u{1F6B6}", label: "walking", cls: "cat-walking" },
-    stopped: { icon: "\u{1F6D1}", label: "stopped", cls: "cat-stopped" }
+    stopped: { icon: "\u{1F6D1}", label: "stopped", cls: "cat-stopped" },
+    unknown: { icon: "\u2753", label: "unknown (no movement property)", cls: "" }
   };
   var lastPhases = [];
+  var phaseLayer = null;
+  var activePhase = -1;
   function analyzePhases() {
     const host = $("phasesView");
     if (!host)
       return;
-    const pts = rawPtsArr;
+    const pts = rawNavPts.length ? rawNavPts : rawPtsArr;
     if (!pts || pts.length < 3) {
-      host.innerHTML = '<h2>\u{1F9ED} Phase analysis</h2><p class="hint">Needs at least 3 raw points \u2014 unlock the sealed trace or import a backup containing a raw trace.</p>';
+      host.innerHTML = '<h2>\u{1F9ED} Phase analysis</h2><p class="hint">Needs at least 3 final raw points \u2014 unlock the sealed trace or import a backup containing a raw trace.</p>';
       return;
     }
-    const st = backups[$("backupSelect")?.value]?.settings || {};
-    const intervals = [
-      { cat: "vehicle", dt: Number(st.intervalVehicle) || 60 },
-      { cat: "walking", dt: Number(st.intervalWalking) || 120 },
-      { cat: "stopped", dt: Number(st.intervalStopped) || 300 }
-    ];
+    let prevCat = null;
     const rows = pts.map((p, i) => {
       let dt = 0, speed = 0;
       if (i > 0) {
@@ -841,55 +1043,18 @@ ${rBlocks.join(",\n")}
         dt = (p.t - q.t) / 1e3;
         speed = dt > 0 ? haversineM(q.lat, q.lon, p.lat, p.lon) / dt : 0;
       }
-      let cat = "stopped";
-      if (dt > 0) {
-        let best = intervals[0], bd = Infinity;
-        for (const iv of intervals) {
-          const d = Math.abs(dt - iv.dt);
-          if (d < bd) {
-            bd = d;
-            best = iv;
-          }
-        }
-        cat = best.cat;
-        if (speed > 8)
-          cat = "vehicle";
-        else if (speed < 0.4)
-          cat = "stopped";
-        else if (cat === "stopped")
-          cat = "walking";
-      }
+      const mv = p.f.properties?.movement;
+      const cat = PHASE_CAT[mv] ? mv : prevCat || "unknown";
+      prevCat = cat;
       return { p, i, dt, speed, acc: p.f.properties?.accuracy_m ?? null, cat };
     });
-    let phases = [];
+    const phases = [];
     for (const r of rows) {
       const last = phases[phases.length - 1];
       if (last && last.cat === r.cat)
         last.rows.push(r);
       else
         phases.push({ cat: r.cat, rows: [r] });
-    }
-    let changed = true;
-    while (changed && phases.length > 1) {
-      changed = false;
-      for (let k = 0; k < phases.length; k++) {
-        if (phases[k].rows.length < 3) {
-          const prev = phases[k - 1], next = phases[k + 1];
-          const t = !prev ? next : !next ? prev : prev.rows.length >= next.rows.length ? prev : next;
-          t.rows = t === prev ? [...prev.rows, ...phases[k].rows] : [...phases[k].rows, ...next.rows];
-          phases.splice(k, 1);
-          changed = true;
-          break;
-        }
-      }
-      for (let k = 1; k < phases.length; k++) {
-        if (phases[k].cat === phases[k - 1].cat) {
-          phases[k - 1].rows.push(...phases[k].rows);
-          phases.splice(k, 1);
-          changed = true;
-          break;
-        }
-      }
     }
     for (const ph of phases) {
       ph.t0 = ph.rows[0].p.t;
@@ -898,14 +1063,24 @@ ${rBlocks.join(",\n")}
     lastPhases = phases;
     const evBackup = backups[$("backupSelect")?.value];
     const evTimes = (evBackup?.events || []).map((e) => Date.parse(e.t || e.timestamp || e.time || e.date || "") || 0).filter((t) => t > 0);
-    const catPhaseAcc = { vehicle: [], walking: [], stopped: [] };
+    const catStats = {};
+    const catPush = (cat, stA, stS, stI) => {
+      const c = catStats[cat] = catStats[cat] || { acc: [], speed: [], si: [] };
+      if (stA)
+        c.acc.push(stA.median);
+      if (stS)
+        c.speed.push(stS.median);
+      if (stI)
+        c.si.push(stI.median);
+    };
     const steps = phases.map((ph, n) => {
       const dts = ph.rows.slice(1).map((r) => r.dt);
       const accs = ph.rows.map((r) => r.acc);
+      const speeds = ph.rows.slice(1).map((r) => r.speed);
+      const sis = ph.rows.map((r) => r.p.f.properties?.sampling_interval_ms).filter((v) => typeof v === "number" && v > 0).map((v) => v / 1e3);
       const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1e3 : 0;
-      const stD = statsOf(dts), stA = statsOf(accs);
-      if (stA)
-        catPhaseAcc[ph.cat]?.push(stA.median);
+      const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
+      catPush(ph.cat, stA, stS, stI);
       const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
       const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
       const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
@@ -932,24 +1107,140 @@ ${rBlocks.join(",\n")}
       </div>
     </div>`;
     }).join("");
-    const catRows = ["vehicle", "walking", "stopped"].map((cat) => {
-      const stA = statsOf(catPhaseAcc[cat]);
+    const catRows = ["vehicle", "walking", "stopped", "unknown"].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
+      const s = catStats[cat] || { acc: [], speed: [], si: [] };
+      const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
       const meta = PHASE_CAT[cat];
-      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${catPhaseAcc[cat].length}</td><td>${stA ? stA.median.toFixed(1) + " m" : "\u2014"}</td><td>${stA ? stA.mean.toFixed(1) + " m" : "\u2014"}</td></tr>`;
+      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
     }).join("");
-    const withAcc = Object.entries(catPhaseAcc).filter(([, v]) => v.length);
+    const withAcc = Object.entries(catStats).filter(([, v]) => v.acc.length);
     const corr = withAcc.length >= 2 ? (() => {
-      const s = withAcc.map(([c, v]) => [PHASE_CAT[c].label, statsOf(v).median]).sort((a, b) => a[1] - b[1]);
-      return `Best accuracy: <b>${s[0][0]}</b> (${s[0][1].toFixed(1)} m) \u2014 worst: <b>${s[s.length - 1][0]}</b> (${s[s.length - 1][1].toFixed(1)} m).`;
-    })() : "Not enough phases to correlate category and accuracy.";
+      const s = withAcc.map(([c, v]) => [PHASE_CAT[c].label, statsOf(v.acc).median]).sort((a, b) => a[1] - b[1]);
+      return `Best median accuracy: <b>${s[0][0]}</b> (${s[0][1].toFixed(1)} m) \u2014 worst: <b>${s[s.length - 1][0]}</b> (${s[s.length - 1][1].toFixed(1)} m).`;
+    })() : "Not enough phases to correlate motion type and accuracy.";
     host.innerHTML = `
     <h2>\u{1F9ED} Phase analysis \u2014 raw trace</h2>
-    <p class="hint">${pts.length} raw points \u2192 ${phases.length} phase(s), chronological. Category from \u0394t vs the app's interval settings (vehicle ${intervals[0].dt}s \xB7 walking ${intervals[1].dt}s \xB7 stopped ${intervals[2].dt}s${st.intervalVehicle ? "" : ", defaults \u2014 import a backup for the real values"}), sanity-checked by speed; short phases merged into neighbours so phases stay temporally contiguous.</p>
-    <div class="card"><h3>Phase-level median accuracy per category</h3>
-      <table class="cmp"><tr><th>Category</th><th>Phases</th><th>Median of phase medians</th><th>Mean of phase medians</th></tr>${catRows}</table>
+    <p class="hint">${pts.length} final raw points (provisional fixes excluded) \u2192 ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
+    <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
+    host.querySelectorAll(".phase-step").forEach((el, n) => {
+      el.style.cursor = "pointer";
+      el.title = "Click to isolate this phase on the map";
+      el.onclick = () => togglePhase(n);
+    });
+    renderPhaseTimeline();
+  }
+  function renderPhaseTimeline() {
+    const host = $("phaseTimeline");
+    if (!host)
+      return;
+    if (!lastPhases.length) {
+      host.innerHTML = "";
+      return;
+    }
+    host.innerHTML = '<h3>\u{1F9ED} Phases <span class="hint">(click to isolate on map)</span></h3>' + lastPhases.map((ph, n) => {
+      const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
+      const t0 = new Date(ph.t0).toLocaleTimeString(void 0, { hour12: false });
+      const t1 = new Date(ph.t1).toLocaleTimeString(void 0, { hour12: false });
+      return `<div class="phase-mini ${meta.cls}${activePhase === n ? " active" : ""}" data-phase="${n}"><span class="phase-icon">${meta.icon}</span> <b>#${n + 1} ${meta.label}</b><span class="phase-meta">${ph.rows.length} pts \xB7 ${t0}\u2192${t1}</span></div>`;
+    }).join("");
+    host.querySelectorAll(".phase-mini").forEach((el) => {
+      el.onclick = () => togglePhase(+el.dataset.phase);
+    });
+    document.querySelectorAll(".phase-step").forEach((el, i) => el.classList.toggle("active", i === activePhase));
+  }
+  function togglePhase(n) {
+    if (!map || activePhase === n) {
+      clearPhase();
+      return;
+    }
+    const ph = lastPhases[n];
+    if (!ph)
+      return;
+    activePhase = n;
+    if (phaseLayer) {
+      map.removeLayer(phaseLayer);
+      phaseLayer = null;
+    }
+    phaseLayer = L.layerGroup();
+    const latlngs = ph.rows.map((r) => [r.p.lat, r.p.lon]);
+    L.polyline(latlngs, { color: "#7c3aed", weight: 5, opacity: 0.85 }).addTo(phaseLayer);
+    ph.rows.forEach((r) => {
+      L.circleMarker([r.p.lat, r.p.lon], { radius: 6, color: "#7c3aed", fillOpacity: 0.9 }).bindTooltip(fmtTs(r.p.dts || r.p.ts), { direction: "top" }).addTo(phaseLayer);
+    });
+    if (traceLayer && map.hasLayer(traceLayer))
+      map.removeLayer(traceLayer);
+    if (rawLayerRef && map.hasLayer(rawLayerRef))
+      map.removeLayer(rawLayerRef);
+    if (window._rejectedLayer && map.hasLayer(window._rejectedLayer))
+      map.removeLayer(window._rejectedLayer);
+    phaseLayer.addTo(map);
+    map.fitBounds(phaseLayer.getBounds().pad(0.2));
+    renderPhaseTimeline();
+    renderPhasesView();
+    setStatus(`Phase #${n + 1} \u2014 only its ${ph.rows.length} point(s) shown on the map (click again to restore)`, "ok");
+  }
+  function clearPhase() {
+    activePhase = -1;
+    if (phaseLayer && map) {
+      map.removeLayer(phaseLayer);
+      phaseLayer = null;
+    }
+    syncModeLayers();
+    renderPhaseTimeline();
+    renderPhasesView();
+  }
+  function renderPhasesView() {
+    if (activePhase >= 0 && lastPhases[activePhase])
+      showPhaseDetail(activePhase);
+    else
+      analyzePhases();
+  }
+  function showPhaseDetail(n) {
+    const host = $("phasesView");
+    if (!host)
+      return;
+    const ph = lastPhases[n];
+    if (!ph) {
+      analyzePhases();
+      return;
+    }
+    const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
+    const dts = ph.rows.slice(1).map((r) => r.dt);
+    const accs = ph.rows.map((r) => r.acc);
+    const speeds = ph.rows.slice(1).map((r) => r.speed);
+    const sis = ph.rows.map((r) => r.p.f.properties?.sampling_interval_ms).filter((v) => typeof v === "number" && v > 0).map((v) => v / 1e3);
+    const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1e3 : 0;
+    let dist = 0;
+    for (let k = 1; k < ph.rows.length; k++)
+      dist += haversineM(ph.rows[k - 1].p.lat, ph.rows[k - 1].p.lon, ph.rows[k].p.lat, ph.rows[k].p.lon);
+    const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
+    const period = `${new Date(ph.t0).toLocaleString(void 0, { hour12: false })} \u2192 ${new Date(ph.t1).toLocaleTimeString(void 0, { hour12: false })}`;
+    const ptRows = ph.rows.map((r) => `<tr><td style="white-space:nowrap">${escHtml(fmtTs(r.p.dts || r.p.ts))}</td><td>${r.acc != null ? Math.round(r.acc) + " m" : "\u2014"}</td><td>${r.i > 0 ? (r.speed * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${r.i > 0 ? r.dt.toFixed(0) + " s" : "\u2014"}</td><td>${r.p.f.properties?.sampling_interval_ms != null ? r.p.f.properties.sampling_interval_ms / 1e3 + " s" : "\u2014"}</td><td>${r.p.lat.toFixed(5)}, ${r.p.lon.toFixed(5)}</td></tr>`).join("");
+    host.innerHTML = `
+    <h2>\u{1F9ED} Phase #${n + 1} \u2014 <span class="${meta.cls}">${meta.icon} ${meta.label}</span></h2>
+    <p><button id="phaseResetBtn" class="mini">\u21BA Reset \u2014 show all phases</button></p>
+    <div class="card"><h3>Phase stats</h3><div class="kv">
+      ${kv("Period", period)}
+      ${kv("Points", String(ph.rows.length))}
+      ${kv("Duration", fmtSec(dur))}
+      ${kv("Distance", dist >= 1e3 ? (dist / 1e3).toFixed(2) + " km" : Math.round(dist) + " m")}
+      ${kv("\u0394t mean/med/sd", fmtStat(stD, "s"))}
+      ${kv("accuracy mean/med/sd", fmtStat(stA, "m"))}
+      ${kv("speed median", stS ? (stS.median * 3.6).toFixed(1) + " km/h" : "\u2014")}
+      ${kv("sampling interval median", stI ? stI.median.toFixed(0) + " s" : "\u2014")}
+    </div></div>
+    <div class="card"><h3>Points of this phase (${ph.rows.length})</h3>
+      <div class="ev-scroll"><table class="cmp">
+        <tr><th>datetime</th><th>accuracy</th><th>speed</th><th>\u0394t</th><th>sampling interval</th><th>lat, lon</th></tr>${ptRows}
+      </table></div>
+    </div>`;
+    const rb = $("phaseResetBtn");
+    if (rb)
+      rb.onclick = () => clearPhase();
   }
   var backups = {};
   function analyzeBackup(j) {
@@ -1071,6 +1362,44 @@ ${rBlocks.join(",\n")}
     if (a.settings.recordingActive === false)
       implications.push("Recording was OFF at export time.");
     const provStr = Object.entries(a.fix.byProvider).map(([p, c]) => `${p}: ${c}`).join(", ") || "none";
+    const EV_ICON = { alarm_wake: "\u23F0", significant_motion: "\u{1F300}", movement_state: "\u{1F501}", recording: "\u23FA", refresh: "\u{1F504}" };
+    const EV_TRIGGERS = {
+      alarm_wake: "GPS refresh \u2014 full cycle",
+      manual_refresh: "GPS refresh \u2014 full cycle (on demand)",
+      significant_motion: "GPS refresh \u2014 motion cycle (unless debounced)",
+      movement_state: "no GPS \u2014 motion label / interval update only",
+      recording_on: "recording only \u2014 no GPS",
+      recording_off: "recording only \u2014 no GPS",
+      recording_gap: "info only \u2014 no trigger",
+      pairing_completed: "info only \u2014 no trigger",
+      heartbeat: "no GPS fix \u2014 re-publish of the kept position only"
+    };
+    const trigFor = (t, et, pts) => {
+      if (t === "significant_motion" && et > 0) {
+        const after = pts.filter((p) => p.t > et);
+        if (after.length)
+          return "motion cycle ran \u2014 GPS point recorded after the event";
+        const before = pts.filter((p) => p.t <= et).pop();
+        if (before)
+          return `debounced \u2014 a cycle ran ${Math.round((et - before.t) / 1e3)} s before, no GPS point after`;
+        return "no GPS point recorded (debounced or fix failed)";
+      }
+      if ((t === "alarm_wake" || t === "manual_refresh") && et > 0) {
+        return pts.some((p) => p.t > et) ? "GPS refresh \u2014 point recorded after the event" : "no GPS point recorded after the event";
+      }
+      return EV_TRIGGERS[t] || Object.entries(EV_TRIGGERS).find(([k]) => t.includes(k))?.[1] || "\u2014";
+    };
+    const rawPts = (j.traceRaw || []).map((f) => ({ t: Date.parse(f.properties?.timestamp || "") || 0, ts: f.properties?.timestamp || "", acc: f.properties?.accuracy_m, mv: f.properties?.movement })).filter((p) => p.t > 0).sort((a2, b) => a2.t - b.t);
+    const assocPts = (t) => rawPts.filter((p) => p.t >= t - 6e4 && p.t <= t + 3e5);
+    const fmtPt = (p) => `${new Date(p.t).toLocaleTimeString(void 0, { hour12: false })}` + (p.acc != null ? ` \xB1${Math.round(p.acc)}m` : "") + (p.mv ? ` ${PHASE_CAT[p.mv]?.icon || ""}` : "");
+    const evRows = (j.events || []).slice().sort((x, y) => String(x.ts || x.timestamp || "").localeCompare(String(y.ts || y.timestamp || ""))).map((e) => {
+      const t = e.type || e.event || "unknown";
+      const icon = Object.entries(EV_ICON).find(([k]) => t.includes(k))?.[1] || "\u2022";
+      const et = Date.parse(e.ts || e.timestamp || "") || 0;
+      const pts = et > 0 ? assocPts(et) : [];
+      const ptsTxt = pts.length ? `${pts.length} pt(s): ` + pts.slice(0, 3).map(fmtPt).join(" \xB7 ") + (pts.length > 3 ? " \u2026" : "") : rawPts.length ? "\u2014" : "no trace in backup";
+      return `<tr><td style="white-space:nowrap">${escHtml(fmtTs(e.ts || e.timestamp || ""))}</td><td>${icon} <b>${escHtml(t)}</b></td><td>${escHtml(trigFor(t, et, pts))}</td><td>${escHtml(e.detail || "")}</td><td>${escHtml(ptsTxt)}</td></tr>`;
+    }).join("");
     rv.innerHTML = `
     <h2>\u{1F4CB} Backup analysis \u2014 ${escHtml(name)}</h2>
     <div class="card"><h3>Device &amp; app</h3><div class="kv">
@@ -1087,6 +1416,12 @@ ${rBlocks.join(",\n")}
       ${kv("Offline cycles / daemon / errors", `${a.offline} / ${a.daemon} / ${a.errors}`)}
       ${kv("Events", `${a.eventCount} (${Object.entries(a.evByType).map(([t, c]) => `${t}\xD7${c}`).join(", ") || "none"})`)}
     </div></div>
+    <div class="card"><h3>Events \u2014 date &amp; type (${a.eventCount})</h3>
+      <div class="ev-scroll"><table class="cmp">
+        <tr><th>Date</th><th>Type</th><th>Triggers</th><th>Detail</th><th>Associated point(s)</th></tr>
+        ${evRows || '<tr><td colspan="5">No events in this backup \u2014 enable the "events" category in the app export.</td></tr>'}
+      </table></div>
+    </div>
     <div class="card"><h3>App settings at export</h3><div class="kv">
       ${kv("Retention", `${a.settings.retentionDays} days`)}
       ${kv("Refresh intervals", `vehicle ${a.settings.intervalVehicle} \xB7 walking ${a.settings.intervalWalking} \xB7 stopped ${a.settings.intervalStopped}`)}
@@ -1113,9 +1448,16 @@ ${rBlocks.join(",\n")}
   function roleOf(name) {
     return name && $("refSelect") && name === $("refSelect").value ? "reference" : "compared";
   }
+  function backupTitle(name, j) {
+    const d = j?.device || {};
+    const dev = [d.manufacturer, d.model].filter(Boolean).join(" ") || (d.model || "");
+    return `\u{1F4E5} ${name}` + (dev ? ` \u2014 ${dev}` : "");
+  }
   function displayBackup(name, role) {
     if (!backups[name])
       return;
+    if (appMode === "import")
+      setDevTitle(backupTitle(name, backups[name]));
     if ($("backupSelect"))
       $("backupSelect").value = name;
     renderAnalysis(name);
@@ -1174,7 +1516,7 @@ ${rBlocks.join(",\n")}
     s.textContent = msg;
     s.className = "status " + (cls || "");
   }
-  $("unlockBtn").onclick = unlock;
+  $("unlockBtn") && ($("unlockBtn").onclick = () => unlock());
   $("refreshBtn").onclick = refreshScan;
   $("backupFile").onchange = (e) => {
     const f = e.target.files[0];
@@ -1223,6 +1565,350 @@ ${rBlocks.join(",\n")}
   };
   $("modeFiltered").onclick = () => setViewMode("filtered");
   $("modeRaw").onclick = () => setViewMode("raw");
+  $("deviceSelect").onchange = (e) => {
+    if (e.target.value)
+      selectStore(e.target.value);
+  };
+  async function doDavConnect(creds) {
+    const st = $("davStatus");
+    const modalSt = $("pairModalStatus");
+    const say = (msg) => {
+      if (st)
+        st.textContent = msg;
+      if (modalSt)
+        modalSt.textContent = msg;
+    };
+    say("Connecting\u2026");
+    try {
+      const server = creds && creds.server || $("davServer") && $("davServer").value.trim() || "https://murena.io";
+      const login = creds && creds.login || $("davEmail") && $("davEmail").value.trim();
+      const password = creds && creds.password || $("davPassword") && $("davPassword").value;
+      if (!login || !password)
+        throw new Error("e-mail and app password required");
+      const r = await fetch("/api/webdav/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server, login, password })
+      });
+      const j = await r.json();
+      if (!r.ok)
+        throw new Error(j.error || "HTTP " + r.status);
+      davConnected = true;
+      davRoot = (creds && creds.root || $("davRoot") && $("davRoot").value.trim() || "FindMe").replace(/^\/+|\/+$/g, "");
+      if ($("davPassword"))
+        $("davPassword").value = "";
+      $("davDisconnectBtn").hidden = false;
+      setDevTitle("\u{1F310} " + login + " \u2014 " + davRoot);
+      say("Connected \u2714 \u2014 " + j.base);
+      lastDavCreds = { server, login, password, root: davRoot };
+      await refreshScan();
+      return true;
+    } catch (e) {
+      say("Connection failed: " + e.message);
+      return false;
+    }
+  }
+  function showFolders() {
+    const f = $("foldersSection");
+    if (f)
+      f.hidden = false;
+  }
+  function hideFolders() {
+    const f = $("foldersSection");
+    if (f)
+      f.hidden = true;
+  }
+  var pairing = null;
+  var b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  var unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  var utf8 = (s) => new TextEncoder().encode(s);
+  async function davFileText(p) {
+    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p));
+    if (!r.ok)
+      throw new Error(p + " \u2192 HTTP " + r.status);
+    return r.text();
+  }
+  async function davPutFile(p, text) {
+    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "PUT", body: text });
+    if (!r.ok)
+      throw new Error("PUT " + p + " \u2192 HTTP " + r.status);
+  }
+  async function davDeleteFile(p) {
+    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "DELETE" });
+    if (!r.ok)
+      throw new Error("DELETE " + p + " \u2192 HTTP " + r.status);
+  }
+  async function pairingFingerprint(pubB64) {
+    const digest = await crypto.subtle.digest("SHA-256", unb64(pubB64));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").replace(/(.{4})/g, "$1 ").trim();
+  }
+  function openPairModal() {
+    $("pairModal").hidden = false;
+    $("pairModalClose").hidden = true;
+    $("pairModalCancel").hidden = false;
+    if (davConnected)
+      startPairSession();
+    else
+      renderConnectStep();
+  }
+  async function closePairModal(cancelled) {
+    if (pairing) {
+      if (pairing.pollTimer)
+        clearInterval(pairing.pollTimer);
+      await cancelPairing(true);
+    }
+    $("pairModal").hidden = true;
+    if (cancelled) {
+      if (!sealedSets)
+        hideFolders();
+      try {
+        await fetch("/api/webdav/logout");
+      } catch (e) {
+      }
+      davConnected = false;
+      $("davDisconnectBtn").hidden = true;
+      $("davStatus").textContent = "Disconnected.";
+    }
+  }
+  function renderConnectStep() {
+    $("pairModalBody").innerHTML = `
+    <p class="pair-step-title">1/ Connect to your Murena account</p>
+    <p class="hint">Murena e-mail + <b>app password</b> (Murena \u2192 Settings \u2192 Security). Used only to
+    reach your own workspace over TLS; stored in the OS keychain on this desktop.</p>
+    <input type="text" id="davEmail" placeholder="Murena e-mail" autocomplete="off">
+    <input type="password" id="davPassword" placeholder="WebDAV app password" autocomplete="off">
+    <details><summary class="hint">Advanced (server, root folder)</summary>
+      <input type="text" id="davServer" placeholder="https://murena.io" autocomplete="off">
+      <input type="text" id="davRoot" placeholder="Remote root folder (default: FindMe)" autocomplete="off">
+    </details>
+    <p><button id="pairConnectBtn" class="primary">Connect</button></p>
+    <span id="pairModalStatus" class="status"></span>`;
+    $("pairConnectBtn").onclick = async () => {
+      const creds = {
+        login: ($("davEmail") && $("davEmail").value || "").trim(),
+        password: $("davPassword") && $("davPassword").value || "",
+        server: $("davServer") && $("davServer").value.trim() || "",
+        root: $("davRoot") && $("davRoot").value.trim() || ""
+      };
+      $("pairConnectBtn").disabled = true;
+      renderCheckStep();
+      const ok = await doDavConnect(creds);
+      if (ok)
+        startPairSession();
+      else {
+        renderConnectStep();
+        const s = $("pairModalStatus");
+        if (s)
+          s.textContent = $("davStatus").textContent;
+      }
+    };
+  }
+  function setModalBusy(busy) {
+    document.querySelectorAll("#pairModal .modal-actions button").forEach((b) => {
+      if (b.id !== "pairModalCancel")
+        b.disabled = busy;
+    });
+  }
+  function renderCheckStep() {
+    setModalBusy(true);
+    $("pairModalBody").innerHTML = `<p class="pair-step-title">2/ Checking the connection\u2026</p>
+     <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace\u2026</span></p>`;
+  }
+  function startPairSession() {
+    if (pairing && pairing.pollTimer)
+      clearInterval(pairing.pollTimer);
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    const code = String(Math.floor(1e5 + Math.random() * 9e5));
+    pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: "wait-key", published: false, done: false, tries: 0, pollTimer: null };
+    renderQrStep();
+  }
+  function renderQrStep() {
+    $("pairModalBody").innerHTML = `
+    <p class="pair-step-title">3/ Scan this QR code with the FindMe app</p>
+    <p class="hint">On your phone: <b>FindMe \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D</b> \u2192 scan the code.
+    If the app is not connected to Murena yet, it will guide you to connect or create an account.</p>
+    <div id="pairQr" style="text-align:center"></div>
+    <p style="text-align:center"><button id="pairShowCode" class="mini">use the 6-digit code instead</button></p>
+    <p class="pair-code" id="pairCode" hidden></p>
+    <input type="text" id="phonePubInput" placeholder="Phone pairing key \u2014 only if the app shows one" autocomplete="off">
+    <p class="hint" id="phoneFingerprint"></p>
+    <p><span class="spinner"></span><span class="pair-wait-text">Waiting for your phone\u2026</span></p>
+    <span id="pairModalStatus" class="status"></span>`;
+    if (typeof qrcode === "function") {
+      const qr = qrcode(0, "M");
+      qr.addData("findme-pair://" + pairing.id + "?code=" + pairing.code);
+      qr.make();
+      $("pairQr").innerHTML = qr.createImgTag(4, 8);
+    }
+    $("pairShowCode").onclick = () => {
+      $("pairCode").hidden = false;
+      $("pairCode").textContent = pairing.code;
+      $("pairShowCode").hidden = true;
+    };
+    pairing.pollTimer = setInterval(pollPairing, 3e3);
+  }
+  function setWaitText(html) {
+    const el = document.querySelector("#pairModalBody .pair-wait-text");
+    if (el)
+      el.innerHTML = html;
+  }
+  function renderDoneStep() {
+    $("pairModalCancel").hidden = true;
+    $("pairModalClose").hidden = false;
+    showFolders();
+    if (window.electronWebdav && lastDavCreds) {
+      window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
+      });
+    }
+    $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2714 Paired!</p>
+     <p class="pair-wait-text">Your phone handed a fresh key to this desktop \u2014 the trace is now unlocked
+     here (key stored in the OS keychain). Compare the fingerprint shown by the app with the one shown
+     during pairing.</p>`;
+  }
+  function renderFailedStep(msg) {
+    if (pairing)
+      cancelPairing(true);
+    hideFolders();
+    $("pairModalCancel").hidden = true;
+    $("pairModalClose").hidden = false;
+    $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2716 Pairing failed</p>
+     <p class="pair-wait-text">${escHtml(msg)}</p>
+     <p><button id="pairRetryBtn">Retry</button></p>`;
+    $("pairRetryBtn").onclick = () => {
+      if (davConnected)
+        startPairSession();
+      else
+        renderConnectStep();
+    };
+  }
+  async function cancelPairing(silent) {
+    if (!pairing)
+      return;
+    clearInterval(pairing.pollTimer);
+    if (pairing.published) {
+      try {
+        await davDeleteFile(pairing.path);
+      } catch (e) {
+      }
+    }
+    pairing = null;
+  }
+  async function pollPairing() {
+    if (!pairing || pairing.done)
+      return;
+    pairing.tries++;
+    try {
+      if (pairing.phase === "wait-key") {
+        let phonePub = ($("phonePubInput") && $("phonePubInput").value || "").trim();
+        if (!phonePub) {
+          try {
+            const j = JSON.parse(await davFileText(`${davRoot}/pairing/phone-pub.json`));
+            phonePub = (j.pub || "").trim();
+          } catch (e) {
+            return;
+          }
+        }
+        await publishPairingFile(phonePub);
+        return;
+      }
+      if (pairing.tries > 200) {
+        clearInterval(pairing.pollTimer);
+        renderFailedStep("The phone did not complete the pairing after 10 minutes.");
+        return;
+      }
+      if (!pairing.viewerSealedPath) {
+        const sealed = scanData && findFile(scanData.tree, "keystore.sealed");
+        if (sealed)
+          pairing.viewerSealedPath = sealed.path + ".viewer";
+        else
+          return;
+      }
+      const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(pairing.viewerSealedPath));
+      if (r.status === 404)
+        return;
+      if (!r.ok)
+        return;
+      pairing.done = true;
+      clearInterval(pairing.pollTimer);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const env = await unsealKeystore(bytes, pairing.passphrase);
+      sealedMeta = env;
+      sealedSets = traceSets(env);
+      passphrase = pairing.passphrase;
+      sealedPathUsed = pairing.viewerSealedPath;
+      drawTraceSets(sealedSets);
+      if (window.electronSecret) {
+        try {
+          await window.electronSecret.set(pairing.passphrase);
+          if ($("forgetSecretBtn"))
+            $("forgetSecretBtn").hidden = false;
+        } catch (e) {
+        }
+      }
+      try {
+        await davDeleteFile(pairing.path);
+      } catch (e) {
+      }
+      renderDoneStep();
+      setStatus("Paired with the FindMe app \u2714 \u2014 trace unlocked", "ok");
+    } catch (e) {
+      if (/HTTP/.test(e.message))
+        return;
+      clearInterval(pairing.pollTimer);
+      renderFailedStep(e.message);
+    }
+  }
+  async function publishPairingFile(phonePub) {
+    const fp = $("phoneFingerprint");
+    if (fp)
+      fp.textContent = "Phone fingerprint: " + await pairingFingerprint(phonePub) + " \u2014 compare with the app";
+    const passphrase2 = b64(crypto.getRandomValues(new Uint8Array(32)));
+    const kp = X25519.generateKeyPair();
+    const shared = X25519.sharedKey(kp.privateKey, unb64(phonePub));
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const iter = 6e5;
+    const keyMat = await crypto.subtle.importKey("raw", new Uint8Array([...shared, ...utf8(pairing.code)]), "PBKDF2", false, ["deriveKey"]);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", hash: "SHA-256", salt, iterations: iter },
+      keyMat,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"]
+    );
+    const payload = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, utf8(passphrase2));
+    const file = {
+      v: 1,
+      id: pairing.id,
+      createdAt: Date.now(),
+      ttlSec: 600,
+      iter,
+      viewerPub: b64(kp.publicKey),
+      salt: b64(salt),
+      nonce: b64(nonce),
+      payload: b64(payload)
+    };
+    await davPutFile(pairing.path, JSON.stringify(file));
+    pairing.passphrase = passphrase2;
+    pairing.published = true;
+    pairing.phase = "wait-seal";
+    pairing.tries = 0;
+    setWaitText("Pairing request sent \u2014 waiting for the phone to confirm (enter the 6-digit code there if it asks)\u2026");
+  }
+  $("pairBtn").onclick = openPairModal;
+  $("pairModalCancel").onclick = () => closePairModal(true);
+  $("pairModalClose").onclick = () => closePairModal(false);
+  $("davDisconnectBtn").onclick = async () => {
+    await cancelPairing(true);
+    await fetch("/api/webdav/logout");
+    davConnected = false;
+    lastDavCreds = null;
+    $("davDisconnectBtn").hidden = true;
+    setDevTitle("\u{1F534} murena live");
+    $("davStatus").textContent = "Disconnected.";
+    hideFolders();
+    await refreshScan();
+  };
   $("rejectedToggle").onclick = () => setRejectedVisible(!rejectedOn);
   $("downloadGeojson").onclick = downloadGeojson;
   function toggleDock(cls) {
@@ -1241,10 +1927,21 @@ ${rBlocks.join(",\n")}
       try {
         const r = await window.electronSecret.get();
         if (r && r.available && r.value) {
-          $("passphrase").value = r.value;
-          $("forgetSecretBtn").hidden = false;
-          $("secretHint").hidden = false;
-          await unlock();
+          if ($("forgetSecretBtn"))
+            $("forgetSecretBtn").hidden = false;
+          await unlock(r.value);
+        }
+      } catch (e) {
+      }
+    }
+    if (window.electronWebdav) {
+      try {
+        const r = await window.electronWebdav.get();
+        if (r && r.available && r.value) {
+          const c = JSON.parse(r.value);
+          if (c && c.login && c.password) {
+            await doDavConnect(c);
+          }
         }
       } catch (e) {
       }
@@ -1254,7 +1951,8 @@ ${rBlocks.join(",\n")}
     if (window.electronSecret)
       await window.electronSecret.clear();
     passphrase = null;
-    $("passphrase").value = "";
+    if ($("passphrase"))
+      $("passphrase").value = "";
     $("forgetSecretBtn").hidden = true;
     setStatus("Saved account forgotten \u2014 the passphrase was removed from the OS keychain.", "ok");
   };

@@ -43,6 +43,7 @@ code { background: #11151d; padding: 1px 4px; border-radius: 3px; font-size: 11p
 .tree .badge.sealed { background: #14532d; color: #4ade80; }
 
 #main { flex: 1; height: 100%; position: relative; overflow: hidden; }
+.dev-title { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1000; background: rgba(255,255,255,.9); border: 1px solid #e2e8f0; border-radius: 8px; padding: 4px 14px; font-size: 13px; font-weight: 600; color: #334155; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #map { height: 100%; width: 100%; position: relative; }
 #followBtn {
   position: absolute; top: 12px; right: 12px; z-index: 1000;
@@ -88,6 +89,9 @@ main { position: relative; }
 table.cmp { border-collapse: collapse; width: 100%; font-size: 13px; background: #fff; }
 table.cmp th, table.cmp td { border: 1px solid #e2e8f0; padding: 6px 10px; text-align: left; }
 table.cmp th { background: #f1f5f9; }
+.ev-scroll { max-height: 340px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 6px; }
+.ev-scroll table.cmp { font-size: 12px; }
+.ev-scroll td { padding: 3px 8px; }
 td.diff { background: #fef3c7; font-weight: bold; }
 .tab { flex: 1; padding: 6px 4px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f1f5f9; cursor: pointer; font-size: 12px; transition: background .15s, border-color .15s; }
 .tab.on { background: #1d4ed8; border-color: #1d4ed8; color: #fff; font-weight: 700; box-shadow: 0 0 0 2px rgba(29,78,216,.35); }
@@ -142,6 +146,51 @@ table.pt td:first-child { color: #64748b; white-space: nowrap; }
 /* ---------- delta time rows in point info ---------- */
 .pt-delta { font-size: 11px; color: #64748b; margin: 6px 0 0; padding: 4px 6px; background: #f1f5f9; border-radius: 4px; }
 .pt-delta b { color: #334155; }
+
+/* ---------- rejection cause row in point info ---------- */
+.pt-reject { font-size: 11px; color: #b91c1c; margin: 6px 0 0; padding: 4px 6px; background: #fef2f2; border-radius: 4px; }
+.pt-reject b { color: #991b1b; }
+
+/* ---------- provisional fixes grouped under their final point ---------- */
+.pt-prov { font-size: 11px; color: #92400e; margin: 6px 0 0; padding: 4px 6px; background: #fffbeb; border-radius: 4px; }
+.pt-prov b { color: #b45309; }
+.pt-prov-item { margin-top: 2px; color: #a16207; }
+
+/* ---------- mini phase timeline in the right dock ---------- */
+.phase-timeline h3 { margin: 12px 0 4px; font-size: 12px; }
+.phase-mini { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.phase-mini:hover { background: #f1f5f9; }
+.phase-mini.active { background: #ede9fe; outline: 1px solid #7c3aed; }
+.phase-mini .phase-meta { color: #64748b; margin-left: auto; }
+.phase-step { cursor: pointer; }
+.phase-step.active { outline: 2px solid #7c3aed; border-radius: 6px; }
+.pair-code { font-size: 22px; font-weight: 700; letter-spacing: 4px; text-align: center; background: #f1f5f9; border-radius: 6px; padding: 6px; }
+
+/* ---------- pairing modal (centered, step by step) ---------- */
+.modal-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 3000; display: flex; align-items: center; justify-content: center; }
+.modal-overlay[hidden] { display: none; }
+.modal-card { background: #fff; border-radius: 12px; padding: 18px 22px; width: 420px; max-width: 92vw; box-shadow: 0 12px 40px rgba(0,0,0,.3); }
+.modal-card h2 { margin: 0 0 10px; font-size: 16px; }
+.modal-card input { width: 100%; box-sizing: border-box; margin: 4px 0; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin: 12px 0 0; }
+.pair-step-title { font-weight: 600; margin: 4px 0 8px; }
+.spinner { display: inline-block; width: 16px; height: 16px; border: 3px solid #c7d2fe; border-top-color: #4f46e5; border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -3px; margin-right: 6px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pair-wait-text { font-size: 13px; color: #475569; }
+
+/* ---------- modern, aligned buttons (modal + general) ---------- */
+.modal-card button {
+  font: inherit; padding: 7px 16px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #cbd5e1; background: #f1f5f9; color: #1e293b;
+}
+.modal-card button:hover { background: #e2e8f0; }
+.modal-card button:disabled { opacity: .5; cursor: default; }
+.modal-card button.primary { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+.modal-card button.primary:hover { background: #4338ca; }
+.modal-card button.mini { padding: 3px 10px; font-size: 12px; }
+.modal-card .modal-actions { align-items: center; }
+.modal-card p { margin: 8px 0; }
+.modal-card p:has(button) { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ---------- collapsible docks ---------- */
 .edge-tab {

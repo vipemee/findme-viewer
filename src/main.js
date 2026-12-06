@@ -25,29 +25,47 @@ function updateFollowBtn() {
 
 let traceLayer = null;   // polyline + marqueurs
 let sealedSets = null;   // {filtered, raw} decrypted from keystore.sealed
+let sealedMeta = null;   // raw sealed envelope (may carry device info for the title)
+let sealedPathUsed = null;          // path of the keystore.sealed currently decrypted
+const sealedCache = {};             // storePath -> { mtime, sets } per-device sealed traces
 let passphrase = null;   // entered passphrase (kept in memory only)
 let sealedMtime = null;  // mtime of the already-decrypted keystore.sealed
 let followPosition = true; // auto-recenter on the latest position (disabled if the user moves the map)
 let scanData = null;
 let activeStore = null;  // path of the selected folder (solo/… or <groupId>/…)
+let davConnected = false; // WebDAV session active (the ONLY data source — no local mirror)
+let davRoot = 'FindMe';   // remote root folder under the WebDAV account base
+let lastDavCreds = null;  // creds of the current session, kept in MEMORY only until pairing succeeds
 
 /* ---------- scan ---------- */
 
 async function refreshScan() {
-  const r = await fetch('/api/scan');
+  if (!davConnected) {
+    scanData = { root: '(not connected)', tree: { name: '', path: '.', type: 'dir', children: [] } };
+    $('rootPath').textContent = scanData.root;
+    renderTree(scanData.tree);
+    renderDeviceSelect();
+    hideFolders();
+    setStatus('Pair this desktop with your phone (🔗) to connect to your Murena workspace and see the trace.', '');
+    return;
+  }
+  const r = await fetch('/api/webdav/scan?path=' + encodeURIComponent(davRoot));
   scanData = await r.json();
   $('rootPath').textContent = scanData.root;
   renderTree(scanData.tree);
+  renderDeviceSelect();
   // Automatically re-decrypts the sealed trace if keystore.sealed changed
   // (the Android app re-seals it at each published position).
   // Only in murena live mode — in import mode the displayed trace must stay
   // the imported one, not be replaced by the live refresh.
   if (passphrase && appMode === 'murena') {
     const sealed = findFile(scanData.tree, 'keystore.sealed');
-    if (sealed && sealed.mtime !== sealedMtime) {
+    // With a device selected, showStore() re-decrypts that device's own keystore.sealed below.
+    if (sealed && sealed.mtime !== sealedMtime && !activeStore) {
       try {
         sealedSets = traceSets(await unsealKeystore(await fetchFile(sealed.path), passphrase));
         sealedMtime = sealed.mtime;
+        sealedPathUsed = sealed.path;
         drawTraceSets(sealedSets);
         setStatus(`Unlocked ✔ — trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (updated ${fmtTs(sealedMtime)})`, 'ok');
       } catch (e) { setStatus('Unlock failed: ' + e.message, 'err'); }
@@ -71,8 +89,10 @@ function treeNode(node, depth) {
     label.textContent = '📁 ' + node.name;
     li.className = 'dir';
     // A "store" = folder containing pos.bin or a pos/ subfolder + hist/
-    if (depth === 1) {
-      label.title = 'Click to show this folder on the map';
+    // A "store" = folder containing keystore.sealed / pos.bin / a pos/ subfolder
+    // (clickable at any depth: one Murena account can have many devices).
+    if ((node.children || []).some((c) => c.name === 'keystore.sealed' || c.name === 'pos.bin' || (c.type === 'dir' && c.name === 'pos'))) {
+      label.title = 'Click to show this device on the map';
       label.onclick = () => selectStore(node.path);
     }
   } else {
@@ -94,8 +114,44 @@ function treeNode(node, depth) {
   return ul;
 }
 
+/** Device name for the centered title: device model from the sealed envelope when the app
+ * publishes it, else the store folder name. */
+function deviceTitle(storePath) {
+  const d = sealedMeta && sealedMeta.device;
+  const model = d && [d.manufacturer, d.model].filter(Boolean).join(' ');
+  return model || (storePath.split('/').pop() || storePath);
+}
+
+/** Centered title on top of the main window: current device / imported backup. */
+function setDevTitle(t) {
+  const el = $('devTitle');
+  if (!el) return;
+  el.textContent = t || '';
+  el.hidden = !t;
+}
+
+/** All "store" folders (contain keystore.sealed / pos.bin / pos/) anywhere in the tree. */
+function collectStores(node, out = []) {
+  if (node.type === 'dir') {
+    if ((node.children || []).some((c) => c.name === 'keystore.sealed' || c.name === 'pos.bin' || (c.type === 'dir' && c.name === 'pos'))) out.push(node.path);
+    for (const c of node.children || []) collectStores(c, out);
+  }
+  return out;
+}
+
+function renderDeviceSelect() {
+  const sel = $('deviceSelect');
+  if (!sel || !scanData) return;
+  const stores = collectStores(scanData.tree);
+  sel.innerHTML = stores.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join('');
+  if (activeStore && stores.includes(activeStore)) sel.value = activeStore;
+}
+
 function selectStore(p) {
   activeStore = p;
+  setDevTitle('🔴 ' + deviceTitle(p));
+  const sel = $('deviceSelect');
+  if (sel && [...sel.options].some((o) => o.value === p)) sel.value = p;
   document.querySelectorAll('.tree .label.active').forEach((e) => e.classList.remove('active'));
   showStore(p);
 }
@@ -103,13 +159,13 @@ function selectStore(p) {
 /* ---------- collect + decrypt ---------- */
 
 async function fetchFile(p) {
-  const r = await fetch('/api/file?path=' + encodeURIComponent(p));
+  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
   if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
   return new Uint8Array(await r.arrayBuffer());
 }
 
 async function fetchJsonFile(p) {
-  const r = await fetch('/api/file?path=' + encodeURIComponent(p));
+  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
   if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
   return r.json();
 }
@@ -118,6 +174,28 @@ async function showStore(storePath) {
   if (!scanData) return;
   const storeNode = findNode(scanData.tree, storePath);
   if (!storeNode) return;
+  // One Murena account can have many devices: each store folder has its own
+  // keystore.sealed — decrypt (and cache) the one of the selected device.
+  const localSealed = findFile(storeNode, 'keystore.sealed');
+  if (passphrase && localSealed) {
+    let entry = sealedCache[storePath];
+    if (!entry || entry.mtime !== localSealed.mtime) {
+      try {
+        const env = await unsealKeystore(await fetchFile(localSealed.path), passphrase);
+        sealedMeta = env;
+        entry = { mtime: localSealed.mtime, sets: traceSets(env) };
+        sealedCache[storePath] = entry;
+      } catch (e) {
+        setStatus(`Unlock failed for ${storePath}: ${e.message}`, 'err');
+        return;
+      }
+    }
+    sealedSets = entry.sets;
+    sealedPathUsed = localSealed.path;
+    drawTraceSets(sealedSets);
+    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) from ${localSealed.path} — device ${storePath}`, 'ok');
+    return;
+  }
   if (!sealedSets) {
     setStatus('Folder ' + storePath + ': MLS-encrypted blobs — sign in with your Murena password to read the trace.', 'err');
     return;
@@ -146,9 +224,16 @@ let rejectedOn = true;       // rejected layer visibility (only meaningful in ra
 let filteredPtsArr = [];     // filtered points, sorted by ts (navigation order)
 let rawPtsArr = [];          // raw points, sorted by ts (navigation order in raw mode)
 let filteredTsSet = new Set(); // timestamps present in the filtered trace
+let rejectedCauseMap = new Map(); // raw ts -> { ref: kept point it was compared against, distM }
+let rawNavPts = [];          // final (non-provisional) raw points — what ← → steps through in raw mode
+let provGroups = new Map();  // final raw point ts -> [provisional fixes of the same acquisition cycle]
+let rawIdxOf = new Map();    // rawPtsArr point -> its index in rawPtsArr (GeoJSON data-ridx)
 
 function clearTrace() {
   stopReplay();
+  rejectedCauseMap.clear();
+  activePhase = -1;
+  if (phaseLayer && map) { map.removeLayer(phaseLayer); phaseLayer = null; }
   if (traceLayer) { map.removeLayer(traceLayer); traceLayer = null; }
   if (rawLayerRef) { map.removeLayer(rawLayerRef); rawLayerRef = null; }
   if (window._rejectedLayer) { map.removeLayer(window._rejectedLayer); window._rejectedLayer = null; }
@@ -297,18 +382,90 @@ function updateGjLabels() {
   if (rl) rl.textContent = `// raw measurements — ${rawPtsArr.length} pt(s) (includes rejected points)` + (viewMode === 'raw' ? ' — ← → steps here' : '');
 }
 
-/** Points navigable with ← → in the current mode. */
-function currentStepPts() { return viewMode === 'raw' ? rawPtsArr : filteredPtsArr; }
+/** Points navigable with ← → in the current mode (raw mode steps through final points only). */
+function currentStepPts() { return viewMode === 'raw' ? rawNavPts : filteredPtsArr; }
+
+/** Coarse fix received while waiting for the refined one (same acquisition cycle). */
+function isProvisional(p) { return !!p.f.properties?.provisional; }
+
+/**
+ * Groups provisional raw fixes under the final (non-provisional) point that ends their
+ * acquisition cycle: each provisional belongs to the NEXT final point in ts order.
+ * Trailing provisionals with no final point attach to the last final one.
+ */
+function buildRawNav() {
+  rawNavPts = [];
+  provGroups = new Map();
+  rawIdxOf = new Map(rawPtsArr.map((p, i) => [p, i]));
+  let pending = [];
+  for (const p of rawPtsArr) {
+    if (isProvisional(p)) { pending.push(p); continue; }
+    rawNavPts.push(p);
+    if (pending.length) { provGroups.set(p.ts, pending); pending = []; }
+  }
+  if (pending.length && rawNavPts.length) {
+    const last = rawNavPts[rawNavPts.length - 1].ts;
+    provGroups.set(last, (provGroups.get(last) || []).concat(pending));
+  }
+}
 
 /** Is this raw point absent from the filtered trace (discarded by the filter)? */
 function isRejected(p) { return viewMode === 'raw' && !filteredTsSet.has(p.ts); }
 
-/** Highlights a raw point (map click): switches to raw mode, then steps to it. */
+/**
+ * For each rejected raw point, finds the kept (filtered) point the app compared it against
+ * when rejecting it — PositionFilter.accept() compares each fix against the last ACCEPTED
+ * point — plus the distance between the two. Both arrays are ts-sorted, so one merge walk.
+ */
+function computeRejectedCauses() {
+  rejectedCauseMap.clear();
+  if (!rawPtsArr.length || !filteredPtsArr.length) return;
+  let j = -1; // last filtered index with ts <= current raw point's ts
+  for (const rp of rawPtsArr) {
+    if (filteredTsSet.has(rp.ts)) continue;
+    while (j + 1 < filteredPtsArr.length && filteredPtsArr[j + 1].ts <= rp.ts) j++;
+    const ref = j >= 0 ? filteredPtsArr[j] : null;
+    rejectedCauseMap.set(rp.ts, { ref, distM: ref ? haversineM(ref.lat, ref.lon, rp.lat, rp.lon) : null });
+  }
+}
+
+/**
+ * Rejection cause of a raw point, computed on demand if the precomputed map has no
+ * entry (the map is cleared on every clearTrace, e.g. on tab switches). Both arrays
+ * are ts-sorted, so scan backwards for the last kept point not after this one.
+ * ISO-8601 UTC timestamps compare correctly as plain strings.
+ */
+function rejectionCause(p) {
+  const hit = rejectedCauseMap.get(p.ts);
+  if (hit) return hit;
+  let ref = null;
+  for (let k = filteredPtsArr.length - 1; k >= 0; k--) {
+    if (filteredPtsArr[k].ts <= p.ts) { ref = filteredPtsArr[k]; break; }
+  }
+  const cause = { ref, distM: ref ? haversineM(ref.lat, ref.lon, p.lat, p.lon) : null };
+  rejectedCauseMap.set(p.ts, cause);
+  return cause;
+}
+
+/** Highlights a raw point (map click): switches to raw mode, then steps to it.
+ *  Clicking a provisional fix steps to the final point of its acquisition cycle. */
 function selectRaw(i) {
   if (!rawPtsArr.length) return;
   if (viewMode !== 'raw') setViewMode('raw');
-  stepTo(i);
+  const p = rawPtsArr[i];
+  let target = p;
+  if (isProvisional(p)) {
+    for (let k = i + 1; k < rawPtsArr.length; k++) {
+      if (!isProvisional(rawPtsArr[k])) { target = rawPtsArr[k]; break; }
+    }
+    if (target === p && rawNavPts.length) target = rawNavPts[rawNavPts.length - 1];
+  }
+  const ni = rawNavPts.indexOf(target);
+  if (ni >= 0) stepTo(ni);
 }
+
+/** Map-click navigation: zoom on the clicked point and stop following the latest position. */
+function userStepTo(i) { followPosition = false; updateFollowBtn(); stepTo(i); }
 
 /** Moves the ← → cursor to point i of the CURRENT mode: map marker + GeoJSON highlight + right dock. */
 function stepTo(i) {
@@ -320,11 +477,12 @@ function stepTo(i) {
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
   stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? '#dc2626' : '#f59e0b', weight: 3, fillColor: rejected ? '#dc2626' : '#f59e0b', fillOpacity: 0.9 })
     .addTo(map)
-    .bindTooltip(`${stepIdx + 1}/${pts.length} — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED' : ''), { direction: 'top' });
+    .bindTooltip(`${stepIdx + 1}/${pts.length} — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED' : '') + (viewMode === 'raw' && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ''), { direction: 'top' });
   setSelCircle(p); // accuracy circle of the selected point
   document.querySelectorAll('.gj-point.active').forEach((e) => e.classList.remove('active'));
   const attr = viewMode === 'raw' ? 'data-ridx' : 'data-idx';
-  const el = document.querySelector(`.gj-point[${attr}="${stepIdx}"]`);
+  const ridx = viewMode === 'raw' ? (rawIdxOf.get(p) ?? stepIdx) : stepIdx;
+  const el = document.querySelector(`.gj-point[${attr}="${ridx}"]`);
   if (el) {
     el.classList.add('active');
     el.scrollIntoView({ block: 'center' });
@@ -350,13 +508,12 @@ function renderPointInfo(p, rejected) {
     `<tr><td>${escHtml(k)}</td><td>${isTs(k, v) ? escHtml(fmtTs(v)) : escHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`);
   if (!rows.length) rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
   const pts = currentStepPts();
+  // Motion type published by the app on this very point (properties.movement)
   let phaseLine = '';
-  if (p.t && lastPhases.length) {
-    const idx = lastPhases.findIndex((ph) => p.t >= ph.t0 && p.t <= ph.t1);
-    if (idx >= 0) {
-      const meta = PHASE_CAT[lastPhases[idx].cat] || { icon: '❓', label: lastPhases[idx].cat };
-      phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} phase #${idx + 1} — ${meta.label}</div>`;
-    }
+  const mv = props.movement;
+  if (mv && PHASE_CAT[mv]) {
+    const meta = PHASE_CAT[mv];
+    phaseLine = `<div class="pt-phase ${meta.cls}">${meta.icon} motion: ${meta.label}</div>`;
   }
   // Delta time to previous / next point (handles first, last, and single point)
   let deltaLine = '';
@@ -378,10 +535,37 @@ function renderPointInfo(p, rejected) {
   } else if (pts.length === 1) {
     deltaLine = '<div class="pt-delta">single point — no prev/next</div>';
   }
+  // Why a rejected raw point was rejected: the kept point it was compared against + distance
+  let rejectLine = '';
+  if (rejected) {
+    const cause = rejectionCause(p);
+    if (cause && cause.ref) {
+      const r = cause.ref;
+      rejectLine = `<div class="pt-reject">⚠ rejected vs kept point <b>${escHtml(fmtTs(r.dts || r.ts))}</b>` +
+        (r.f.properties?.accuracy_m ? ` (±${Math.round(r.f.properties.accuracy_m)} m)` : '') +
+        ` — distance <b>${cause.distM >= 1000 ? (cause.distM / 1000).toFixed(2) + ' km' : Math.round(cause.distM) + ' m'}</b></div>`;
+    } else {
+      rejectLine = '<div class="pt-reject">⚠ rejected — no previous kept point to compare against</div>';
+    }
+  }
+  // Provisional fixes of the same acquisition cycle, shown under their final point
+  let provLine = '';
+  if (viewMode === 'raw' && !isProvisional(p)) {
+    const provs = provGroups.get(p.ts) || [];
+    if (provs.length) {
+      provLine = `<div class="pt-prov"><b>${provs.length} provisional fix${provs.length > 1 ? 'es' : ''} before this final point:</b>` +
+        provs.map((q) =>
+          `<div class="pt-prov-item">· ${escHtml(fmtTs(q.dts || q.ts))}` +
+          (q.f.properties?.accuracy_m ? ` ±${Math.round(q.f.properties.accuracy_m)} m` : '') +
+          ` — ${haversineM(q.lat, q.lon, p.lat, p.lon) >= 1000 ? (haversineM(q.lat, q.lon, p.lat, p.lon) / 1000).toFixed(2) + ' km' : Math.round(haversineM(q.lat, q.lon, p.lat, p.lon)) + ' m'} from final` +
+          (isRejected(q) ? ' · rejected' : '') + `</div>`).join('') +
+        `</div>`;
+    }
+  }
   host.innerHTML =
     `<div class="pt-head"><b>${viewMode === 'raw' ? 'Raw' : 'Filtered'} point ${stepIdx + 1}/${pts.length}</b>` +
     `<button id="ptRejectedBtn" class="mini ${rejected ? 'rej' : 'ok'}">${rejected ? '⚠ rejected by filter' : '✔ kept in trace'}</button></div>` +
-    phaseLine + deltaLine +
+    phaseLine + deltaLine + rejectLine + provLine +
     `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join('')}</table>`;
   const b = $('ptRejectedBtn');
   if (b) b.onclick = () => { if (viewMode === 'raw') setRejectedVisible(!rejectedOn); };
@@ -389,7 +573,7 @@ function renderPointInfo(p, rejected) {
 
 /** Switches the ← → navigation (and GeoJSON highlight) between the filtered and raw traces. */
 function setViewMode(mode) {
-  if (mode === 'raw' && !rawPtsArr.length) { setStatus('No raw points available for this trace', 'err'); return; }
+  if (mode === 'raw' && !rawNavPts.length) { setStatus(rawPtsArr.length ? 'No final raw points available (only provisional fixes) for this trace' : 'No raw points available for this trace', 'err'); return; }
   viewMode = mode;
   $('modeFiltered')?.classList.toggle('on', mode === 'filtered');
   $('modeRaw')?.classList.toggle('on', mode === 'raw');
@@ -397,9 +581,26 @@ function setViewMode(mode) {
   if (rt) rt.disabled = mode !== 'raw'; // rejected points only make sense in raw mode
   if (mode === 'filtered') setRejectedVisible(false);
   else { setRejectedVisible(rejectedOn); }
+  clearPhase(); // an isolated phase layer (raw points) must not survive a mode switch
+  syncModeLayers(); // filtered mode shows only the filtered layer, raw mode only the raw one
   updateGjLabels();
   const pts = currentStepPts();
   if (pts.length) stepTo(pts.length - 1);
+}
+
+/** Adds/removes the filtered and raw layers on the map according to the current mode. */
+function syncModeLayers() {
+  if (!map) return;
+  const showFiltered = viewMode === 'filtered';
+  if (traceLayer) {
+    if (showFiltered && !map.hasLayer(traceLayer)) traceLayer.addTo(map);
+    if (!showFiltered && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
+  }
+  if (rawLayerRef) {
+    if (!showFiltered && !map.hasLayer(rawLayerRef)) rawLayerRef.addTo(map);
+    if (showFiltered && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
+  }
+  applyRejectedLayer();
 }
 
 /** Shows/hides the rejected-points layer (raw points absent from the filtered trace). */
@@ -449,6 +650,7 @@ function drawFeatures(features) {
   filteredPtsArr = toPtsLocal(features);
   rawPtsArr = []; // plain GeoJSON import has no raw section
   filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+  rawNavPts = []; provGroups = new Map(); rawIdxOf = new Map();
   stepPts = filteredPtsArr;
   renderGeojsonBrowsable(filteredPtsArr, []);
   if (viewMode !== 'filtered') setViewMode('filtered'); // raw mode is impossible without raw points
@@ -492,9 +694,12 @@ let lastRawFeatures = []; // raw features of the current view (for click → Geo
 
 function drawTraceSets(sets) {
   clearTrace();
+  showFolders(); // a trace is displayed (paired/unlocked) → the folder section is relevant
   filteredPtsArr = toPtsLocal(sets.filtered);
   rawPtsArr = toPtsLocal(sets.raw || []);
   filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
+  computeRejectedCauses();
+  buildRawNav();
   stepPts = currentStepPts();
   lastRawFeatures = sets.raw || [];
   renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
@@ -508,7 +713,7 @@ function drawTraceSets(sets) {
   rawPts.forEach((p, i) => {
     L.circleMarker([p.lat, p.lon], { radius: 3, color: '#d97706', fillOpacity: 0.7 })
       .bindTooltip(`raw ${fmtTs(p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : ''), { direction: 'top', offset: [0, -6] })
-      .on('click', () => selectRaw(i))
+      .on('click', () => { followPosition = false; updateFollowBtn(); selectRaw(i); })
       .addTo(rawLayer);
   });
 
@@ -530,7 +735,7 @@ function drawTraceSets(sets) {
     filteredPts.forEach((p, i) => {
       L.circleMarker([p.lat, p.lon], { radius: 4, color: '#1d4ed8', fillOpacity: 0.9 })
         .bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : '') + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : ''), { direction: 'top', offset: [0, -6] })
-        .on('click', () => stepTo(i))
+        .on('click', () => userStepTo(i))
         .addTo(filteredLayer);
     });
     const last = filteredPts[filteredPts.length - 1];
@@ -547,16 +752,12 @@ function drawTraceSets(sets) {
     }
   }
 
-  window._traceLayerControl = L.control.layers(null, {
-    'Trace (filtered)': filteredLayer,
-    'Raw measurements': rawLayer,
-  }, { collapsed: false }).addTo(map);
-  filteredLayer.addTo(map);
-  rawLayer.addTo(map);
   traceLayer = filteredLayer;
   rawLayerRef = rawLayer;
   window._rejectedLayer = rejectedLayer;
-  applyRejectedLayer(); // rejected layer only visible in raw mode (via the right dock toggle)
+  // No layer-control checkboxes: the Filtered/Raw mode buttons in the right dock
+  // exclusively show the corresponding layer (syncModeLayers).
+  syncModeLayers();
   if ($('downloadGeojson')) $('downloadGeojson').disabled = false;
   const navPts = currentStepPts();
   if (navPts.length) stepTo(navPts.length - 1); // ← → cursor starts on the latest point of the current mode
@@ -564,18 +765,21 @@ function drawTraceSets(sets) {
 
 /* ---------- unlock ---------- */
 
-async function unlock() {
-  const pass = $('passphrase').value;
+async function unlock(passArg) {
+  const pass = passArg || ($('passphrase') && $('passphrase').value);
   if (!pass) return;
-  $('unlockBtn').disabled = true;
+  if ($('unlockBtn')) $('unlockBtn').disabled = true;
   try {
     // look for keystore.sealed in the whole tree (solo first)
     const sealed = findFile(scanData.tree, 'keystore.sealed');
     if (!sealed) throw new Error('keystore.sealed not found in ' + scanData.root + ' — export it from the Android app (Settings)');
     const bytes = await fetchFile(sealed.path);
-    sealedSets = traceSets(await unsealKeystore(bytes, pass));
+    const env = await unsealKeystore(bytes, pass);
+    sealedMeta = env; // envelope may carry device info (device model) for the title
+    sealedSets = traceSets(env);
     passphrase = pass;   // in memory only: enables auto-update
     sealedMtime = sealed.mtime;
+    sealedPathUsed = sealed.path;
     setStatus(`Unlocked ✔ — trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (${sealed.path})`, 'ok');
     drawTraceSets(sealedSets);
     // Desktop (Electron) only: persist the passphrase in the OS keychain so a
@@ -584,14 +788,14 @@ async function unlock() {
     if (window.electronSecret) {
       try {
         await window.electronSecret.set(pass);
-        $('forgetSecretBtn').hidden = false;
-        $('secretHint').hidden = false;
+        if ($('forgetSecretBtn')) $('forgetSecretBtn').hidden = false;
+        if ($('secretHint')) $('secretHint').hidden = false;
       } catch (e) { /* OS secret unavailable → memory-only */ }
     }
   } catch (e) {
     setStatus('Unlock failed: ' + e.message, 'err');
   } finally {
-    $('unlockBtn').disabled = false;
+    if ($('unlockBtn')) $('unlockBtn').disabled = false;
   }
 }
 
@@ -632,6 +836,7 @@ async function importBackupText(name, j) {
   // Update mode badge with the imported file name
   const badge = $('modeBadge');
   if (badge && appMode === 'import') { badge.textContent = `📥 ${name}`; badge.classList.add('import'); }
+  if (appMode === 'import') setDevTitle(backupTitle(name, j));
   refreshBackupSelectors();
   renderAnalysis(name);
   if (Object.keys(backups).length >= 2) renderCompare();
@@ -733,11 +938,13 @@ function setupTabs() {
     // analysis tab (it requires an imported backup with logs/events).
     const anaTab = $('viewAnalysis');
     if (anaTab) anaTab.style.display = mode === 'murena' ? 'none' : '';
-    if (mode === 'murena') startLive();
-    else {
+    if (mode === 'murena') {
+      setDevTitle(activeStore ? '🔴 ' + deviceTitle(activeStore) : '🔴 murena live');
+      startLive();
+    } else {
       stopLive(); // import mode: everything displayed concerns the imported file only
       if (lastImported && backups[lastImported]) displayBackup(lastImported, roleOf(lastImported));
-      else { const gs = $('geojsonSection'); if (gs) gs.hidden = true; analyzePhases(); setStatus('Import mode — load a backup JSON to display it', ''); }
+      else { setDevTitle('📥 import backup'); const gs = $('geojsonSection'); if (gs) gs.hidden = true; analyzePhases(); setStatus('Import mode — load a backup JSON to display it', ''); }
     }
   };
   ti.onclick = () => show('import');
@@ -768,38 +975,37 @@ const fmtSec = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)
 const fmtStat = (st, unit) => (st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : '—');
 
 /**
- * Detects phases in the raw trace: each point is categorized (vehicle / walking / stopped)
- * from its Δt vs the app's interval settings, sanity-checked by speed; consecutive points
- * of the same category form a phase, short phases are merged into their longest neighbor
- * so phases stay temporally contiguous. Reports per-phase Δt and accuracy stats, and
- * compares phase-level median accuracy across categories.
+ * Phase analysis of the raw trace, using the motion type the app publishes on each
+ * point (properties.movement: stopped / walking / vehicle — decided on the phone by
+ * MovementStateMachine with hysteresis, so phases are already temporally contiguous).
+ * Consecutive points with the same motion type form a phase. Reports per-phase Δt and
+ * accuracy stats, and compares phase-level median accuracy across motion types.
  */
 const PHASE_CAT = {
   vehicle: { icon: '🚗', label: 'vehicle', cls: 'cat-vehicle' },
   walking: { icon: '🚶', label: 'walking', cls: 'cat-walking' },
   stopped: { icon: '🛑', label: 'stopped', cls: 'cat-stopped' },
+  unknown: { icon: '❓', label: 'unknown (no movement property)', cls: '' },
 };
 
-let lastPhases = []; // phases of the raw trace (for the point-info panel)
+let lastPhases = [];   // phases of the raw trace (right-dock timeline + phase isolation)
+let phaseLayer = null; // map layer isolating the points of the clicked phase
+let activePhase = -1;  // index of the isolated phase, -1 = none
 
 function analyzePhases() {
   const host = $('phasesView');
   if (!host) return;
-  const pts = rawPtsArr;
+  // Final (non-provisional) points only — provisional fixes are intermediate coarse
+  // measurements, not real positions.
+  const pts = rawNavPts.length ? rawNavPts : rawPtsArr;
   if (!pts || pts.length < 3) {
-    host.innerHTML = '<h2>🧭 Phase analysis</h2><p class="hint">Needs at least 3 raw points — unlock the sealed trace or import a backup containing a raw trace.</p>';
+    host.innerHTML = '<h2>🧭 Phase analysis</h2><p class="hint">Needs at least 3 final raw points — unlock the sealed trace or import a backup containing a raw trace.</p>';
     return;
   }
 
-  // Interval settings from the currently selected backup (fallback defaults).
-  const st = backups[$('backupSelect')?.value]?.settings || {};
-  const intervals = [
-    { cat: 'vehicle', dt: Number(st.intervalVehicle) || 60 },
-    { cat: 'walking', dt: Number(st.intervalWalking) || 120 },
-    { cat: 'stopped', dt: Number(st.intervalStopped) || 300 },
-  ];
-
-  // Per-point metrics + category.
+  // Per-point metrics + motion type as published by the app on each point. Points with
+  // no movement property (old traces) inherit the motion of the previous phase.
+  let prevCat = null;
   const rows = pts.map((p, i) => {
     let dt = 0, speed = 0;
     if (i > 0) {
@@ -807,52 +1013,22 @@ function analyzePhases() {
       dt = (p.t - q.t) / 1000;
       speed = dt > 0 ? haversineM(q.lat, q.lon, p.lat, p.lon) / dt : 0;
     }
-    let cat = 'stopped';
-    if (dt > 0) {
-      let best = intervals[0], bd = Infinity;
-      for (const iv of intervals) { const d = Math.abs(dt - iv.dt); if (d < bd) { bd = d; best = iv; } }
-      cat = best.cat;
-      if (speed > 8) cat = 'vehicle';           // > ~29 km/h: definitely vehicle
-      else if (speed < 0.4) cat = 'stopped';     // ~no movement: stopped
-      else if (cat === 'stopped') cat = 'walking';
-    }
+    const mv = p.f.properties?.movement;
+    const cat = PHASE_CAT[mv] ? mv : (prevCat || 'unknown');
+    prevCat = cat;
     return { p, i, dt, speed, acc: p.f.properties?.accuracy_m ?? null, cat };
   });
 
-  // Segment into contiguous phases of equal category.
-  let phases = [];
+  // Segment into contiguous phases of equal motion type — no merging heuristics needed:
+  // the app's state machine already keeps phases temporally contiguous.
+  const phases = [];
   for (const r of rows) {
     const last = phases[phases.length - 1];
     if (last && last.cat === r.cat) last.rows.push(r);
     else phases.push({ cat: r.cat, rows: [r] });
   }
-  // Merge phases shorter than 3 points into the longest neighbor (keeps continuity),
-  // then combine adjacent phases of the same category — repeat until stable so we
-  // never end up with two same-category phases next to each other.
-  let changed = true;
-  while (changed && phases.length > 1) {
-    changed = false;
-    for (let k = 0; k < phases.length; k++) {
-      if (phases[k].rows.length < 3) {
-        const prev = phases[k - 1], next = phases[k + 1];
-        const t = !prev ? next : !next ? prev : (prev.rows.length >= next.rows.length ? prev : next);
-        t.rows = t === prev ? [...prev.rows, ...phases[k].rows] : [...phases[k].rows, ...next.rows];
-        phases.splice(k, 1);
-        changed = true;
-        break;
-      }
-    }
-    for (let k = 1; k < phases.length; k++) {
-      if (phases[k].cat === phases[k - 1].cat) {
-        phases[k - 1].rows.push(...phases[k].rows);
-        phases.splice(k, 1);
-        changed = true;
-        break;
-      }
-    }
-  }
 
-  // Tag phases with their time range and keep them for the point-info panel.
+  // Tag phases with their time range.
   for (const ph of phases) {
     ph.t0 = ph.rows[0].p.t;
     ph.t1 = ph.rows[ph.rows.length - 1].p.t;
@@ -865,13 +1041,22 @@ function analyzePhases() {
     .map((e) => Date.parse(e.t || e.timestamp || e.time || e.date || '') || 0)
     .filter((t) => t > 0);
 
-  const catPhaseAcc = { vehicle: [], walking: [], stopped: [] };
+  // Per-phase medians of accuracy / speed / sampling interval, aggregated per motion type.
+  const catStats = {}; // cat -> { acc: [phase medians], speed: [...], si: [...] }
+  const catPush = (cat, stA, stS, stI) => {
+    const c = (catStats[cat] = catStats[cat] || { acc: [], speed: [], si: [] });
+    if (stA) c.acc.push(stA.median);
+    if (stS) c.speed.push(stS.median);
+    if (stI) c.si.push(stI.median);
+  };
   const steps = phases.map((ph, n) => {
     const dts = ph.rows.slice(1).map((r) => r.dt);
     const accs = ph.rows.map((r) => r.acc);
+    const speeds = ph.rows.slice(1).map((r) => r.speed);
+    const sis = ph.rows.map((r) => r.p.f.properties?.sampling_interval_ms).filter((v) => typeof v === 'number' && v > 0).map((v) => v / 1000);
     const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1000 : 0;
-    const stD = statsOf(dts), stA = statsOf(accs);
-    if (stA) catPhaseAcc[ph.cat]?.push(stA.median);
+    const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
+    catPush(ph.cat, stA, stS, stI);
     const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
     const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
     const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
@@ -900,24 +1085,142 @@ function analyzePhases() {
     </div>`;
   }).join('');
 
-  const catRows = ['vehicle', 'walking', 'stopped'].map((cat) => {
-    const stA = statsOf(catPhaseAcc[cat]);
+  const catRows = ['vehicle', 'walking', 'stopped', 'unknown'].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
+    const s = catStats[cat] || { acc: [], speed: [], si: [] };
+    const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
     const meta = PHASE_CAT[cat];
-    return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${catPhaseAcc[cat].length}</td><td>${stA ? stA.median.toFixed(1) + ' m' : '—'}</td><td>${stA ? stA.mean.toFixed(1) + ' m' : '—'}</td></tr>`;
+    return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td>` +
+      `<td>${mA ? mA.median.toFixed(1) + ' m' : '—'}</td>` +
+      `<td>${mS ? (mS.median * 3.6).toFixed(1) + ' km/h' : '—'}</td>` +
+      `<td>${mI ? mI.median.toFixed(0) + ' s' : '—'}</td></tr>`;
   }).join('');
-  const withAcc = Object.entries(catPhaseAcc).filter(([, v]) => v.length);
+  const withAcc = Object.entries(catStats).filter(([, v]) => v.acc.length);
   const corr = withAcc.length >= 2
-    ? (() => { const s = withAcc.map(([c, v]) => [PHASE_CAT[c].label, statsOf(v).median]).sort((a, b) => a[1] - b[1]); return `Best accuracy: <b>${s[0][0]}</b> (${s[0][1].toFixed(1)} m) — worst: <b>${s[s.length - 1][0]}</b> (${s[s.length - 1][1].toFixed(1)} m).`; })()
-    : 'Not enough phases to correlate category and accuracy.';
+    ? (() => { const s = withAcc.map(([c, v]) => [PHASE_CAT[c].label, statsOf(v.acc).median]).sort((a, b) => a[1] - b[1]); return `Best median accuracy: <b>${s[0][0]}</b> (${s[0][1].toFixed(1)} m) — worst: <b>${s[s.length - 1][0]}</b> (${s[s.length - 1][1].toFixed(1)} m).`; })()
+    : 'Not enough phases to correlate motion type and accuracy.';
 
   host.innerHTML = `
     <h2>🧭 Phase analysis — raw trace</h2>
-    <p class="hint">${pts.length} raw points → ${phases.length} phase(s), chronological. Category from Δt vs the app's interval settings (vehicle ${intervals[0].dt}s · walking ${intervals[1].dt}s · stopped ${intervals[2].dt}s${st.intervalVehicle ? '' : ', defaults — import a backup for the real values'}), sanity-checked by speed; short phases merged into neighbours so phases stay temporally contiguous.</p>
-    <div class="card"><h3>Phase-level median accuracy per category</h3>
-      <table class="cmp"><tr><th>Category</th><th>Phases</th><th>Median of phase medians</th><th>Mean of phase medians</th></tr>${catRows}</table>
+    <p class="hint">${pts.length} final raw points (provisional fixes excluded) → ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
+    <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
+  // Clicking a phase in the full view isolates it on the map (same as the right-dock timeline)
+  host.querySelectorAll('.phase-step').forEach((el, n) => {
+    el.style.cursor = 'pointer';
+    el.title = 'Click to isolate this phase on the map';
+    el.onclick = () => togglePhase(n);
+  });
+  renderPhaseTimeline();
+}
+
+/**
+ * Mini phase timeline in the right dock (below the point info). Clicking a phase
+ * isolates its points on the map (togglePhase); clicking it again restores the trace.
+ */
+function renderPhaseTimeline() {
+  const host = $('phaseTimeline');
+  if (!host) return;
+  if (!lastPhases.length) { host.innerHTML = ''; return; }
+  host.innerHTML = '<h3>🧭 Phases <span class="hint">(click to isolate on map)</span></h3>' + lastPhases.map((ph, n) => {
+    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+    const t0 = new Date(ph.t0).toLocaleTimeString(undefined, { hour12: false });
+    const t1 = new Date(ph.t1).toLocaleTimeString(undefined, { hour12: false });
+    return `<div class="phase-mini ${meta.cls}${activePhase === n ? ' active' : ''}" data-phase="${n}">` +
+      `<span class="phase-icon">${meta.icon}</span> <b>#${n + 1} ${meta.label}</b>` +
+      `<span class="phase-meta">${ph.rows.length} pts · ${t0}→${t1}</span></div>`;
+  }).join('');
+  host.querySelectorAll('.phase-mini').forEach((el) => { el.onclick = () => togglePhase(+el.dataset.phase); });
+  // Highlight the matching step in the full Phases view as well
+  document.querySelectorAll('.phase-step').forEach((el, i) => el.classList.toggle('active', i === activePhase));
+}
+
+/** Isolates the points of phase n on the map (hides the mode layers); click again to clear. */
+function togglePhase(n) {
+  if (!map || activePhase === n) { clearPhase(); return; }
+  const ph = lastPhases[n];
+  if (!ph) return;
+  activePhase = n;
+  if (phaseLayer) { map.removeLayer(phaseLayer); phaseLayer = null; }
+  phaseLayer = L.layerGroup();
+  const latlngs = ph.rows.map((r) => [r.p.lat, r.p.lon]);
+  L.polyline(latlngs, { color: '#7c3aed', weight: 5, opacity: 0.85 }).addTo(phaseLayer);
+  ph.rows.forEach((r) => {
+    L.circleMarker([r.p.lat, r.p.lon], { radius: 6, color: '#7c3aed', fillOpacity: 0.9 })
+      .bindTooltip(fmtTs(r.p.dts || r.p.ts), { direction: 'top' })
+      .addTo(phaseLayer);
+  });
+  // Show ONLY this phase's points: hide the current mode layers while it is active.
+  if (traceLayer && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
+  if (rawLayerRef && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
+  if (window._rejectedLayer && map.hasLayer(window._rejectedLayer)) map.removeLayer(window._rejectedLayer);
+  phaseLayer.addTo(map);
+  map.fitBounds(phaseLayer.getBounds().pad(0.2));
+  renderPhaseTimeline();
+  renderPhasesView();
+  setStatus(`Phase #${n + 1} — only its ${ph.rows.length} point(s) shown on the map (click again to restore)`, 'ok');
+}
+
+/** Clears the phase isolation and restores the layers of the current mode. */
+function clearPhase() {
+  activePhase = -1;
+  if (phaseLayer && map) { map.removeLayer(phaseLayer); phaseLayer = null; }
+  syncModeLayers();
+  renderPhaseTimeline();
+  renderPhasesView();
+}
+
+/** Phases page: full analysis, or only the selected phase (stats + its points table). */
+function renderPhasesView() {
+  if (activePhase >= 0 && lastPhases[activePhase]) showPhaseDetail(activePhase);
+  else analyzePhases();
+}
+
+/** Renders the Phases page for a single phase: its stats + a table of all its points. */
+function showPhaseDetail(n) {
+  const host = $('phasesView');
+  if (!host) return;
+  const ph = lastPhases[n];
+  if (!ph) { analyzePhases(); return; }
+  const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+  const dts = ph.rows.slice(1).map((r) => r.dt);
+  const accs = ph.rows.map((r) => r.acc);
+  const speeds = ph.rows.slice(1).map((r) => r.speed);
+  const sis = ph.rows.map((r) => r.p.f.properties?.sampling_interval_ms).filter((v) => typeof v === 'number' && v > 0).map((v) => v / 1000);
+  const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1000 : 0;
+  let dist = 0;
+  for (let k = 1; k < ph.rows.length; k++) dist += haversineM(ph.rows[k - 1].p.lat, ph.rows[k - 1].p.lon, ph.rows[k].p.lat, ph.rows[k].p.lon);
+  const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
+  const period = `${new Date(ph.t0).toLocaleString(undefined, { hour12: false })} → ${new Date(ph.t1).toLocaleTimeString(undefined, { hour12: false })}`;
+  const ptRows = ph.rows.map((r) =>
+    `<tr><td style="white-space:nowrap">${escHtml(fmtTs(r.p.dts || r.p.ts))}</td>` +
+    `<td>${r.acc != null ? Math.round(r.acc) + ' m' : '—'}</td>` +
+    `<td>${r.i > 0 ? (r.speed * 3.6).toFixed(1) + ' km/h' : '—'}</td>` +
+    `<td>${r.i > 0 ? r.dt.toFixed(0) + ' s' : '—'}</td>` +
+    `<td>${r.p.f.properties?.sampling_interval_ms != null ? (r.p.f.properties.sampling_interval_ms / 1000) + ' s' : '—'}</td>` +
+    `<td>${r.p.lat.toFixed(5)}, ${r.p.lon.toFixed(5)}</td></tr>`).join('');
+  host.innerHTML = `
+    <h2>🧭 Phase #${n + 1} — <span class="${meta.cls}">${meta.icon} ${meta.label}</span></h2>
+    <p><button id="phaseResetBtn" class="mini">↺ Reset — show all phases</button></p>
+    <div class="card"><h3>Phase stats</h3><div class="kv">
+      ${kv('Period', period)}
+      ${kv('Points', String(ph.rows.length))}
+      ${kv('Duration', fmtSec(dur))}
+      ${kv('Distance', dist >= 1000 ? (dist / 1000).toFixed(2) + ' km' : Math.round(dist) + ' m')}
+      ${kv('Δt mean/med/sd', fmtStat(stD, 's'))}
+      ${kv('accuracy mean/med/sd', fmtStat(stA, 'm'))}
+      ${kv('speed median', stS ? (stS.median * 3.6).toFixed(1) + ' km/h' : '—')}
+      ${kv('sampling interval median', stI ? stI.median.toFixed(0) + ' s' : '—')}
+    </div></div>
+    <div class="card"><h3>Points of this phase (${ph.rows.length})</h3>
+      <div class="ev-scroll"><table class="cmp">
+        <tr><th>datetime</th><th>accuracy</th><th>speed</th><th>Δt</th><th>sampling interval</th><th>lat, lon</th></tr>${ptRows}
+      </table></div>
+    </div>`;
+  const rb = $('phaseResetBtn');
+  if (rb) rb.onclick = () => clearPhase();
 }
 
 /* ---------- backup analysis & comparison ---------- */
@@ -1014,6 +1317,61 @@ function renderAnalysis(name) {
   if (a.errors > 0) implications.push(`${a.errors} error line(s) in the log.`);
   if (a.settings.recordingActive === false) implications.push('Recording was OFF at export time.');
   const provStr = Object.entries(a.fix.byProvider).map(([p, c]) => `${p}: ${c}`).join(', ') || 'none';
+  // Chronological event log (date + type + detail) — lets you check that wake-ups and
+  // the adaptive motion rate were applied as expected.
+  const EV_ICON = { alarm_wake: '⏰', significant_motion: '🌀', movement_state: '🔁', recording: '⏺', refresh: '🔄' };
+  // What each event type triggers on the phone (see app: SyncScheduler / receivers).
+  // For GPS-triggering events, precision comes from the associated raw points:
+  // a point right AFTER the event = the cycle ran; a point just BEFORE and none after
+  // = debounced (app logs "significant_motion debounced" when < motion_cycle_min_interval_ms).
+  const EV_TRIGGERS = {
+    alarm_wake: 'GPS refresh — full cycle',
+    manual_refresh: 'GPS refresh — full cycle (on demand)',
+    significant_motion: 'GPS refresh — motion cycle (unless debounced)',
+    movement_state: 'no GPS — motion label / interval update only',
+    recording_on: 'recording only — no GPS',
+    recording_off: 'recording only — no GPS',
+    recording_gap: 'info only — no trigger',
+    pairing_completed: 'info only — no trigger',
+    heartbeat: 'no GPS fix — re-publish of the kept position only',
+  };
+  const trigFor = (t, et, pts) => {
+    if (t === 'significant_motion' && et > 0) {
+      const after = pts.filter((p) => p.t > et);
+      if (after.length) return 'motion cycle ran — GPS point recorded after the event';
+      const before = pts.filter((p) => p.t <= et).pop();
+      if (before) return `debounced — a cycle ran ${Math.round((et - before.t) / 1000)} s before, no GPS point after`;
+      return 'no GPS point recorded (debounced or fix failed)';
+    }
+    if ((t === 'alarm_wake' || t === 'manual_refresh') && et > 0) {
+      return pts.some((p) => p.t > et) ? 'GPS refresh — point recorded after the event' : 'no GPS point recorded after the event';
+    }
+    return EV_TRIGGERS[t] || Object.entries(EV_TRIGGERS).find(([k]) => t.includes(k))?.[1] || '—';
+  };
+  // Raw trace points of the backup, to associate events with the points they relate to
+  const rawPts = (j.traceRaw || [])
+    .map((f) => ({ t: Date.parse(f.properties?.timestamp || '') || 0, ts: f.properties?.timestamp || '', acc: f.properties?.accuracy_m, mv: f.properties?.movement }))
+    .filter((p) => p.t > 0)
+    .sort((a, b) => a.t - b.t);
+  const assocPts = (t) => rawPts.filter((p) => p.t >= t - 60000 && p.t <= t + 300000); // -1 min … +5 min
+  const fmtPt = (p) => `${new Date(p.t).toLocaleTimeString(undefined, { hour12: false })}` +
+    (p.acc != null ? ` ±${Math.round(p.acc)}m` : '') + (p.mv ? ` ${PHASE_CAT[p.mv]?.icon || ''}` : '');
+  const evRows = (j.events || [])
+    .slice()
+    .sort((x, y) => String(x.ts || x.timestamp || '').localeCompare(String(y.ts || y.timestamp || '')))
+    .map((e) => {
+      const t = e.type || e.event || 'unknown';
+      const icon = Object.entries(EV_ICON).find(([k]) => t.includes(k))?.[1] || '•';
+      const et = Date.parse(e.ts || e.timestamp || '') || 0;
+      const pts = et > 0 ? assocPts(et) : [];
+      const ptsTxt = pts.length
+        ? `${pts.length} pt(s): ` + pts.slice(0, 3).map(fmtPt).join(' · ') + (pts.length > 3 ? ' …' : '')
+        : (rawPts.length ? '—' : 'no trace in backup');
+      return `<tr><td style="white-space:nowrap">${escHtml(fmtTs(e.ts || e.timestamp || ''))}</td>` +
+        `<td>${icon} <b>${escHtml(t)}</b></td><td>${escHtml(trigFor(t, et, pts))}</td><td>${escHtml(e.detail || '')}</td>` +
+        `<td>${escHtml(ptsTxt)}</td></tr>`;
+    })
+    .join('');
   rv.innerHTML = `
     <h2>📋 Backup analysis — ${escHtml(name)}</h2>
     <div class="card"><h3>Device &amp; app</h3><div class="kv">
@@ -1030,6 +1388,12 @@ function renderAnalysis(name) {
       ${kv('Offline cycles / daemon / errors', `${a.offline} / ${a.daemon} / ${a.errors}`)}
       ${kv('Events', `${a.eventCount} (${Object.entries(a.evByType).map(([t, c]) => `${t}×${c}`).join(', ') || 'none'})`)}
     </div></div>
+    <div class="card"><h3>Events — date &amp; type (${a.eventCount})</h3>
+      <div class="ev-scroll"><table class="cmp">
+        <tr><th>Date</th><th>Type</th><th>Triggers</th><th>Detail</th><th>Associated point(s)</th></tr>
+        ${evRows || '<tr><td colspan="5">No events in this backup — enable the "events" category in the app export.</td></tr>'}
+      </table></div>
+    </div>
     <div class="card"><h3>App settings at export</h3><div class="kv">
       ${kv('Retention', `${a.settings.retentionDays} days`)}
       ${kv('Refresh intervals', `vehicle ${a.settings.intervalVehicle} · walking ${a.settings.intervalWalking} · stopped ${a.settings.intervalStopped}`)}
@@ -1057,9 +1421,17 @@ function roleOf(name) {
   return name && $('refSelect') && name === $('refSelect').value ? 'reference' : 'compared';
 }
 
+/** Centered top title for an imported backup: json file name + device name. */
+function backupTitle(name, j) {
+  const d = j?.device || {};
+  const dev = [d.manufacturer, d.model].filter(Boolean).join(' ') || (d.model || '');
+  return `📥 ${name}` + (dev ? ` — ${dev}` : '');
+}
+
 /** Displays one imported backup: analysis page + its trace on the map (if any). */
 function displayBackup(name, role) {
   if (!backups[name]) return;
+  if (appMode === 'import') setDevTitle(backupTitle(name, backups[name]));
   if ($('backupSelect')) $('backupSelect').value = name;
   renderAnalysis(name); // switches to the analysis page
   const j = backups[name];
@@ -1119,7 +1491,7 @@ function setStatus(msg, cls) {
   s.className = 'status ' + (cls || '');
 }
 
-$('unlockBtn').onclick = unlock;
+$('unlockBtn') && ($('unlockBtn').onclick = () => unlock());
 $('refreshBtn').onclick = refreshScan;
 $('backupFile').onchange = (e) => { const f = e.target.files[0]; if (f) { noteImport(f); importBackup(f); } };
 
@@ -1155,6 +1527,317 @@ $('followBtn').onclick = () => { followPosition = true; updateFollowBtn(); if (s
 
 $('modeFiltered').onclick = () => setViewMode('filtered');
 $('modeRaw').onclick = () => setViewMode('raw');
+$('deviceSelect').onchange = (e) => { if (e.target.value) selectStore(e.target.value); };
+
+/* ---------- WebDAV connection (step 1 of the pairing modal) ---------- */
+
+async function doDavConnect(creds) {
+  const st = $('davStatus');
+  const modalSt = $('pairModalStatus');
+  const say = (msg) => { if (st) st.textContent = msg; if (modalSt) modalSt.textContent = msg; };
+  say('Connecting…');
+  try {
+    const server = (creds && creds.server) || ($('davServer') && $('davServer').value.trim()) || 'https://murena.io';
+    const login = (creds && creds.login) || ($('davEmail') && $('davEmail').value.trim());
+    const password = (creds && creds.password) || ($('davPassword') && $('davPassword').value);
+    if (!login || !password) throw new Error('e-mail and app password required');
+    const r = await fetch('/api/webdav/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server, login, password }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    davConnected = true;
+    davRoot = ((creds && creds.root) || ($('davRoot') && $('davRoot').value.trim()) || 'FindMe').replace(/^\/+|\/+$/g, '');
+    if ($('davPassword')) $('davPassword').value = ''; // don't keep it in the DOM
+    $('davDisconnectBtn').hidden = false;
+    setDevTitle('🌐 ' + login + ' — ' + davRoot);
+    say('Connected ✔ — ' + j.base);
+    // Credentials stay in MEMORY only at this point — they are written to the OS
+    // keychain (webdav.sealed) ONLY after the pairing succeeds (see renderDoneStep).
+    lastDavCreds = { server, login, password, root: davRoot };
+    await refreshScan();
+    // Folders are NOT displayed yet: only after the pairing completes (renderDoneStep)
+    return true;
+  } catch (e) {
+    say('Connection failed: ' + e.message);
+    return false;
+  }
+}
+
+function showFolders() { const f = $('foldersSection'); if (f) f.hidden = false; }
+function hideFolders() { const f = $('foldersSection'); if (f) f.hidden = true; }
+
+/* ---------- pairing modal: step-by-step centered window ----------
+ * Steps: 1/ connect to Murena → 2/ connection check (auto) → 3/ QR code (the
+ * 6-digit code appears only behind "use the code instead") → 4/ waiting with an
+ * animated icon + why we are waiting → success / failure. On cancel or failure the
+ * Folders section stays hidden and no FindMe folder is pulled. */
+
+let pairing = null; // { id, code, passphrase, path, phase, published, done, tries, pollTimer }
+
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const utf8 = (s) => new TextEncoder().encode(s);
+
+async function davFileText(p) {
+  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
+  if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
+  return r.text();
+}
+async function davPutFile(p, text) {
+  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'PUT', body: text });
+  if (!r.ok) throw new Error('PUT ' + p + ' → HTTP ' + r.status);
+}
+async function davDeleteFile(p) {
+  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'DELETE' });
+  if (!r.ok) throw new Error('DELETE ' + p + ' → HTTP ' + r.status);
+}
+
+/** sha256 of the phone identity pub, grouped hex — the "safety number" to compare with the app. */
+async function pairingFingerprint(pubB64) {
+  const digest = await crypto.subtle.digest('SHA-256', unb64(pubB64));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').replace(/(.{4})/g, '$1 ').trim();
+}
+
+function openPairModal() {
+  $('pairModal').hidden = false;
+  $('pairModalClose').hidden = true;
+  $('pairModalCancel').hidden = false;
+  if (davConnected) startPairSession();
+  else renderConnectStep();
+}
+
+/** Cancelled → stop polling, delete the pairing file, hide the Folders section AND
+ *  log out of Murena (we stay connected only until Cancel or successful pairing), so
+ *  reopening "Pair this desktop" starts fresh from step 1 (connect).
+ *  Closed after success/failure → just close. */
+async function closePairModal(cancelled) {
+  if (pairing) { if (pairing.pollTimer) clearInterval(pairing.pollTimer); await cancelPairing(true); }
+  $('pairModal').hidden = true;
+  if (cancelled) {
+    if (!sealedSets) hideFolders(); // canceled before pairing → no folders
+    try { await fetch('/api/webdav/logout'); } catch (e) {}
+    davConnected = false;
+    $('davDisconnectBtn').hidden = true;
+    $('davStatus').textContent = 'Disconnected.';
+  }
+}
+
+function renderConnectStep() {
+  $('pairModalBody').innerHTML = `
+    <p class="pair-step-title">1/ Connect to your Murena account</p>
+    <p class="hint">Murena e-mail + <b>app password</b> (Murena → Settings → Security). Used only to
+    reach your own workspace over TLS; stored in the OS keychain on this desktop.</p>
+    <input type="text" id="davEmail" placeholder="Murena e-mail" autocomplete="off">
+    <input type="password" id="davPassword" placeholder="WebDAV app password" autocomplete="off">
+    <details><summary class="hint">Advanced (server, root folder)</summary>
+      <input type="text" id="davServer" placeholder="https://murena.io" autocomplete="off">
+      <input type="text" id="davRoot" placeholder="Remote root folder (default: FindMe)" autocomplete="off">
+    </details>
+    <p><button id="pairConnectBtn" class="primary">Connect</button></p>
+    <span id="pairModalStatus" class="status"></span>`;
+  $('pairConnectBtn').onclick = async () => {
+    // Capture the fields BEFORE renderCheckStep() replaces the modal body
+    const creds = {
+      login: ($('davEmail') && $('davEmail').value || '').trim(),
+      password: ($('davPassword') && $('davPassword').value) || '',
+      server: ($('davServer') && $('davServer').value.trim()) || '',
+      root: ($('davRoot') && $('davRoot').value.trim()) || '',
+    };
+    $('pairConnectBtn').disabled = true; // no clicks while checking
+    renderCheckStep();
+    const ok = await doDavConnect(creds);
+    if (ok) startPairSession(); // 3/ QR code
+    else { renderConnectStep(); const s = $('pairModalStatus'); if (s) s.textContent = $('davStatus').textContent; }
+  };
+}
+
+/** Disables every modal action button except Cancel while a step is busy. */
+function setModalBusy(busy) {
+  document.querySelectorAll('#pairModal .modal-actions button').forEach((b) => {
+    if (b.id !== 'pairModalCancel') b.disabled = busy;
+  });
+}
+
+function renderCheckStep() {
+  setModalBusy(true);
+  $('pairModalBody').innerHTML =
+    `<p class="pair-step-title">2/ Checking the connection…</p>
+     <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace…</span></p>`;
+}
+
+function startPairSession() {
+  if (pairing && pairing.pollTimer) clearInterval(pairing.pollTimer); // never two pollers
+  const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: 'wait-key', published: false, done: false, tries: 0, pollTimer: null };
+  renderQrStep();
+}
+
+function renderQrStep() {
+  $('pairModalBody').innerHTML = `
+    <p class="pair-step-title">3/ Scan this QR code with the FindMe app</p>
+    <p class="hint">On your phone: <b>FindMe → Settings → “Pair a desktop app…”</b> → scan the code.
+    If the app is not connected to Murena yet, it will guide you to connect or create an account.</p>
+    <div id="pairQr" style="text-align:center"></div>
+    <p style="text-align:center"><button id="pairShowCode" class="mini">use the 6-digit code instead</button></p>
+    <p class="pair-code" id="pairCode" hidden></p>
+    <input type="text" id="phonePubInput" placeholder="Phone pairing key — only if the app shows one" autocomplete="off">
+    <p class="hint" id="phoneFingerprint"></p>
+    <p><span class="spinner"></span><span class="pair-wait-text">Waiting for your phone…</span></p>
+    <span id="pairModalStatus" class="status"></span>`;
+  if (typeof qrcode === 'function') {
+    const qr = qrcode(0, 'M');
+    qr.addData('findme-pair://' + pairing.id + '?code=' + pairing.code);
+    qr.make();
+    $('pairQr').innerHTML = qr.createImgTag(4, 8);
+  }
+  $('pairShowCode').onclick = () => {
+    $('pairCode').hidden = false;
+    $('pairCode').textContent = pairing.code;
+    $('pairShowCode').hidden = true;
+  };
+  // No "Continue": polling starts immediately, the Cancel button is always available
+  pairing.pollTimer = setInterval(pollPairing, 3000);
+}
+
+function setWaitText(html) {
+  const el = document.querySelector('#pairModalBody .pair-wait-text');
+  if (el) el.innerHTML = html;
+}
+
+function renderDoneStep() {
+  $('pairModalCancel').hidden = true;
+  $('pairModalClose').hidden = false;
+  showFolders();
+  // Pairing succeeded → NOW persist the WebDAV credentials in the OS keychain,
+  // so the next launch can reconnect automatically.
+  if (window.electronWebdav && lastDavCreds) {
+    window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {});
+  }
+  $('pairModalBody').innerHTML =
+    `<p class="pair-step-title">✔ Paired!</p>
+     <p class="pair-wait-text">Your phone handed a fresh key to this desktop — the trace is now unlocked
+     here (key stored in the OS keychain). Compare the fingerprint shown by the app with the one shown
+     during pairing.</p>`;
+}
+
+function renderFailedStep(msg) {
+  if (pairing) cancelPairing(true);
+  hideFolders(); // failed → don't pull or display the FindMe folders
+  $('pairModalCancel').hidden = true;
+  $('pairModalClose').hidden = false;
+  $('pairModalBody').innerHTML =
+    `<p class="pair-step-title">✖ Pairing failed</p>
+     <p class="pair-wait-text">${escHtml(msg)}</p>
+     <p><button id="pairRetryBtn">Retry</button></p>`;
+  $('pairRetryBtn').onclick = () => { if (davConnected) startPairSession(); else renderConnectStep(); };
+}
+
+/** Cancels pairing: stops polling and deletes the pairing file if it was published. */
+async function cancelPairing(silent) {
+  if (!pairing) return;
+  clearInterval(pairing.pollTimer);
+  if (pairing.published) { try { await davDeleteFile(pairing.path); } catch (e) { /* best effort */ } }
+  pairing = null;
+}
+
+/** Phase 'wait-key': poll for the phone's public key (no timeout — the user may still
+ *  be creating the Murena account on the phone). Phase 'wait-seal': poll for
+ *  keystore.sealed.viewer (10 min timeout → failure step). */
+async function pollPairing() {
+  if (!pairing || pairing.done) return;
+  pairing.tries++;
+  try {
+    if (pairing.phase === 'wait-key') {
+      let phonePub = (($('phonePubInput') && $('phonePubInput').value) || '').trim(); // manual paste works
+      if (!phonePub) {
+        try {
+          const j = JSON.parse(await davFileText(`${davRoot}/pairing/phone-pub.json`));
+          phonePub = (j.pub || '').trim();
+        } catch (e) { return; } // not published yet — keep waiting
+      }
+      await publishPairingFile(phonePub);
+      return;
+    }
+    if (pairing.tries > 200) {
+      clearInterval(pairing.pollTimer);
+      renderFailedStep('The phone did not complete the pairing after 10 minutes.');
+      return;
+    }
+    if (!pairing.viewerSealedPath) {
+      const sealed = scanData && findFile(scanData.tree, 'keystore.sealed');
+      if (sealed) pairing.viewerSealedPath = sealed.path + '.viewer';
+      else return; // no device yet — keep waiting
+    }
+    const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(pairing.viewerSealedPath));
+    if (r.status === 404) return; // phone has not published yet — keep waiting
+    if (!r.ok) return; // transient — keep waiting
+    pairing.done = true;
+    clearInterval(pairing.pollTimer);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const env = await unsealKeystore(bytes, pairing.passphrase);
+    sealedMeta = env;
+    sealedSets = traceSets(env);
+    passphrase = pairing.passphrase;
+    sealedPathUsed = pairing.viewerSealedPath;
+    drawTraceSets(sealedSets);
+    if (window.electronSecret) { try { await window.electronSecret.set(pairing.passphrase); if ($('forgetSecretBtn')) $('forgetSecretBtn').hidden = false; } catch (e) {} }
+    try { await davDeleteFile(pairing.path); } catch (e) { /* the phone already deletes it */ }
+    renderDoneStep();
+    setStatus('Paired with the FindMe app ✔ — trace unlocked', 'ok');
+  } catch (e) {
+    if (/HTTP/.test(e.message)) return; // network hiccup: keep polling
+    clearInterval(pairing.pollTimer);
+    renderFailedStep(e.message);
+  }
+}
+
+/** Encrypts the fresh passphrase for the phone's public key and publishes the pairing file. */
+async function publishPairingFile(phonePub) {
+  const fp = $('phoneFingerprint');
+  if (fp) fp.textContent = 'Phone fingerprint: ' + (await pairingFingerprint(phonePub)) + ' — compare with the app';
+  const passphrase = b64(crypto.getRandomValues(new Uint8Array(32))); // fresh viewer passphrase
+  const kp = X25519.generateKeyPair();
+  const shared = X25519.sharedKey(kp.privateKey, unb64(phonePub));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const iter = 600000;
+  // key = PBKDF2-HMAC-SHA256(shared || code6, salt, iter) — same bytes as the app's PBEKeySpec(ISO-8859-1)
+  const keyMat = await crypto.subtle.importKey('raw', new Uint8Array([...shared, ...utf8(pairing.code)]), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter },
+    keyMat, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const payload = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aesKey, utf8(passphrase));
+  const file = {
+    v: 1, id: pairing.id, createdAt: Date.now(), ttlSec: 600, iter,
+    viewerPub: b64(kp.publicKey), salt: b64(salt), nonce: b64(nonce), payload: b64(payload),
+  };
+  await davPutFile(pairing.path, JSON.stringify(file));
+  pairing.passphrase = passphrase;
+  pairing.published = true;
+  pairing.phase = 'wait-seal';
+  pairing.tries = 0;
+  setWaitText('Pairing request sent — waiting for the phone to confirm (enter the 6-digit code there if it asks)…');
+}
+
+$('pairBtn').onclick = openPairModal;
+$('pairModalCancel').onclick = () => closePairModal(true);
+$('pairModalClose').onclick = () => closePairModal(false);
+
+$('davDisconnectBtn').onclick = async () => {
+  await cancelPairing(true); // stop any pending pairing poll
+  await fetch('/api/webdav/logout');
+  davConnected = false;
+  lastDavCreds = null;
+  $('davDisconnectBtn').hidden = true;
+  setDevTitle('🔴 murena live');
+  $('davStatus').textContent = 'Disconnected.';
+  hideFolders();
+  await refreshScan();
+};
 $('rejectedToggle').onclick = () => setRejectedVisible(!rejectedOn);
 $('downloadGeojson').onclick = downloadGeojson;
 
@@ -1169,7 +1852,8 @@ $('leftTab').onclick = () => toggleDock('left-collapsed');
 $('rightCollapse').onclick = () => toggleDock('right-collapsed');
 $('rightTab').onclick = () => toggleDock('right-collapsed');
 
-/** Desktop boot: if the OS keychain holds a saved passphrase, sign in automatically. */
+/** Desktop boot: if the OS keychain holds a saved passphrase, sign in automatically;
+ * if it holds saved WebDAV credentials, reconnect to the remote workspace automatically. */
 async function boot() {
   await refreshScan();
   if (window.electronStore) renderImportHistory();
@@ -1177,19 +1861,28 @@ async function boot() {
     try {
       const r = await window.electronSecret.get();
       if (r && r.available && r.value) {
-        $('passphrase').value = r.value;
-        $('forgetSecretBtn').hidden = false;
-        $('secretHint').hidden = false;
-        await unlock(); // auto sign-in from the OS keychain
+        if ($('forgetSecretBtn')) $('forgetSecretBtn').hidden = false;
+        await unlock(r.value); // auto sign-in from the OS keychain
       }
-    } catch (e) { /* fall back to manual sign-in */ }
+    } catch (e) { /* fall back to pairing */ }
+  }
+  if (window.electronWebdav) {
+    try {
+      const r = await window.electronWebdav.get();
+      if (r && r.available && r.value) {
+        const c = JSON.parse(r.value);
+        if (c && c.login && c.password) {
+          await doDavConnect(c); // silent auto-connect from the OS keychain
+        }
+      }
+    } catch (e) { /* manual connect */ }
   }
 }
 
 $('forgetSecretBtn').onclick = async () => {
   if (window.electronSecret) await window.electronSecret.clear();
   passphrase = null; // stop auto-redecrypt; the trace stays displayed until reload
-  $('passphrase').value = '';
+  if ($('passphrase')) $('passphrase').value = '';
   $('forgetSecretBtn').hidden = true;
   setStatus('Saved account forgotten — the passphrase was removed from the OS keychain.', 'ok');
 };

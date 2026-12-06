@@ -17,11 +17,14 @@ function get(path) {
 }
 
 (async () => {
+  // Local-mirror endpoints are gone: only the WebDAV proxy remains.
   const scan = await get('/api/scan');
-  assert.strictEqual(scan.status, 200);
-  const j = JSON.parse(scan.body.toString('utf8'));
-  assert.ok(j.tree && j.tree.children.length >= 1, 'tree present');
-  console.log('GET /api/scan: OK (', j.tree.children.length, 'stores )');
+  assert.strictEqual(scan.status, 404, 'local /api/scan removed');
+  console.log('GET /api/scan → 404 (local mirror removed): OK');
+
+  const davScan = await get('/api/webdav/scan?path=FindMe');
+  assert.strictEqual(davScan.status, 401, 'webdav requires login');
+  console.log('GET /api/webdav/scan without login → 401: OK');
 
   const idx = await get('/');
   assert.strictEqual(idx.status, 200);
@@ -32,12 +35,7 @@ function get(path) {
   assert.strictEqual(bundle.status, 200);
   console.log('GET /bundle.js: OK (', bundle.body.length, 'bytes )');
 
-  const pos = await get('/api/file?path=solo/pos.bin');
-  assert.strictEqual(pos.status, 200);
-  assert.ok(pos.body.length > 0);
-  console.log('GET /api/file solo/pos.bin: OK (', pos.body.length, 'bytes )');
-
-  const trav = await get('/api/file?path=' + encodeURIComponent('../../etc/passwd'));
-  assert.ok(trav.status === 403 || trav.status === 404, 'traversal blocked (' + trav.status + ')');
-  console.log('anti-traversal: OK (HTTP ' + trav.status + ')');
+  const file = await get('/api/file?path=solo/pos.bin');
+  assert.strictEqual(file.status, 404, 'local /api/file removed');
+  console.log('GET /api/file → 404 (local mirror removed): OK');
 })().catch((e) => { console.error('FAIL:', e.message); process.exit(1); });

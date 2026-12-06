@@ -48,6 +48,33 @@ ipcMain.handle('findme-secret-clear', () => {
   return true;
 });
 
+/* Same OS-keychain storage for the WebDAV credentials (server/login/password as JSON),
+ * so the desktop app reconnects to the remote workspace without re-asking. */
+
+function webdavFile() { return path.join(app.getPath('userData'), 'webdav.sealed'); }
+
+ipcMain.handle('findme-webdav-get', () => {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
+    const f = webdavFile();
+    if (!fs.existsSync(f)) return { available: true, value: null };
+    return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
+  } catch (e) {
+    return { available: true, value: null };
+  }
+});
+
+ipcMain.handle('findme-webdav-set', (_e, value) => {
+  if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
+  fs.writeFileSync(webdavFile(), safeStorage.encryptString(value));
+  return true;
+});
+
+ipcMain.handle('findme-webdav-clear', () => {
+  try { fs.unlinkSync(webdavFile()); } catch (e) { /* not present */ }
+  return true;
+});
+
 /* ---------- import history (local file paths) ----------
  * Plain JSON in userData (paths are not secret). The renderer cannot read
  * arbitrary files itself, so re-import goes through findme-import-read. */
@@ -89,7 +116,6 @@ if (!gotLock) {
 
 async function createWindow() {
   server = await startServer({
-    dataDir: process.env.FINDME_DATA_DIR || undefined, // undefined → default folder
     port: 0, // random free port: never clashes with a running `npm start`
   });
   const port = server.address().port;

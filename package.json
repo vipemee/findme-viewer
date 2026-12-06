@@ -9,7 +9,7 @@
     "electron": "npm run build && electron .",
     "dist": "npm run build && electron-builder",
     "dist:publish": "npm run build && electron-builder --publish always",
-    "test": "node test/scan.test.js && node test/seal-format.test.js && node test/http.test.js"
+    "test": "node test/seal-format.test.js && node test/http.test.js"
   },
   "keywords": [],
   "author": "",

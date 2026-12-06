@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld('electronSecret', {
   clear: () => ipcRenderer.invoke('findme-secret-clear'),
 });
 
+contextBridge.exposeInMainWorld('electronWebdav', {
+  get: () => ipcRenderer.invoke('findme-webdav-get'),
+  set: (v) => ipcRenderer.invoke('findme-webdav-set', v),
+  clear: () => ipcRenderer.invoke('findme-webdav-clear'),
+});
+
 contextBridge.exposeInMainWorld('electronStore', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   historyList: () => ipcRenderer.invoke('findme-history-list'),
