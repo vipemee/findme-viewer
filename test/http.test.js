@@ -6,12 +6,15 @@
 const assert = require('assert');
 const http = require('http');
 
-function get(path) {
+const PORT = process.env.FINDME_PORT || 8787;
+
+/** GET with optional extra headers; the local API needs X-FindMe-Client, so it is sent by default. */
+function get(path, headers = { 'X-FindMe-Client': '1' }) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port: process.env.FINDME_PORT || 8787, path }, (res) => {
+    http.get({ host: '127.0.0.1', port: PORT, path, headers }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
     }).on('error', reject);
   });
 }
@@ -26,12 +29,33 @@ function get(path) {
   assert.strictEqual(davScan.status, 401, 'webdav requires login');
   console.log('GET /api/webdav/scan without login → 401: OK');
 
-  const idx = await get('/');
+  // Local API guard: no client header, or a foreign Host / Origin, is refused.
+  const noHeader = await get('/api/webdav/scan?path=FindMe', {});
+  assert.strictEqual(noHeader.status, 403, 'API needs the client header');
+  console.log('GET /api/... without X-FindMe-Client → 403: OK');
+
+  const rebind = await get('/api/webdav/scan?path=FindMe', { 'X-FindMe-Client': '1', Host: 'evil.example' });
+  assert.strictEqual(rebind.status, 403, 'DNS-rebinding Host refused');
+  console.log('GET /api/... with Host evil.example → 403: OK');
+
+  const crossOrigin = await get('/api/webdav/scan?path=FindMe', { 'X-FindMe-Client': '1', Origin: 'https://evil.example' });
+  assert.strictEqual(crossOrigin.status, 403, 'cross-origin request refused');
+  console.log('GET /api/... with foreign Origin → 403: OK');
+
+  // Static UI: page + CSP header; a malformed percent-encoding must not crash the server.
+  const idx = await get('/', {});
   assert.strictEqual(idx.status, 200);
   assert.ok(idx.body.toString('utf8').includes('FindMe Viewer'));
-  console.log('GET /: OK');
+  assert.ok(/default-src 'self'/.test(idx.headers['content-security-policy'] || ''), 'CSP header present');
+  console.log('GET /: OK (with CSP)');
 
-  const bundle = await get('/bundle.js');
+  const bad = await get('/%E0%A4%A', {});
+  assert.strictEqual(bad.status, 400, 'malformed URL → 400');
+  const still = await get('/', {});
+  assert.strictEqual(still.status, 200, 'server still alive after malformed URL');
+  console.log('GET /%E0%A4%A → 400, server still up: OK');
+
+  const bundle = await get('/bundle.js', {});
   assert.strictEqual(bundle.status, 200);
   console.log('GET /bundle.js: OK (', bundle.body.length, 'bytes )');
 

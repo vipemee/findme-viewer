@@ -49,7 +49,7 @@ async function refreshScan() {
     setStatus('Pair this desktop with your phone (🔗) to connect to your Murena workspace and see the trace.', '');
     return;
   }
-  const r = await fetch('/api/webdav/scan?path=' + encodeURIComponent(davRoot));
+  const r = await apiFetch('/api/webdav/scan?path=' + encodeURIComponent(davRoot));
   scanData = await r.json();
   $('rootPath').textContent = scanData.root;
   renderTree(scanData.tree);
@@ -159,13 +159,13 @@ function selectStore(p) {
 /* ---------- collect + decrypt ---------- */
 
 async function fetchFile(p) {
-  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(p));
   if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
   return new Uint8Array(await r.arrayBuffer());
 }
 
 async function fetchJsonFile(p) {
-  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(p));
   if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
   return r.json();
 }
@@ -321,10 +321,15 @@ function updateReplayLabel() {
   $('replayTime').textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : '';
 }
 
+/** fetch() for the local /api/* proxy: adds the header the server requires (anti-CSRF / DNS rebinding). */
+function apiFetch(url, opts = {}) {
+  return fetch(url, { ...opts, headers: { 'X-FindMe-Client': '1', ...(opts.headers || {}) } });
+}
+
 /** Formats an ISO-8601 UTC timestamp in the browser's local time (handles UTC+1/+2). */
 function fmtTs(ts) {
   const d = new Date(ts);
-  if (isNaN(d)) return ts;
+  if (isNaN(d)) return 'invalid time'; // never echo raw input: it can end up in innerHTML / tooltips
   const utc = d.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
   return d.toLocaleString(undefined, { hour12: false }) + '  (' + utc + ')';
 }
@@ -332,7 +337,8 @@ function fmtTs(ts) {
 /* ---------- keyboard step-through (← →) over the filtered trace ---------- */
 
 function escHtml(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function toPtsLocal(features) {
@@ -875,14 +881,6 @@ async function importBackup(file) {
  * imports can be recalled with one click (the file is re-read by the main
  * process). The web version has no access to local paths: section stays hidden. */
 
-async function noteImport(file) {
-  if (!window.electronStore) return;
-  try {
-    const p = window.electronStore.pathForFile(file);
-    if (p) { await window.electronStore.historyAdd(p); renderImportHistory(); }
-  } catch (e) { /* ignore */ }
-}
-
 async function renderImportHistory() {
   const host = $('importHistory'), sec = $('historySection');
   if (!host || !sec || !window.electronStore) return;
@@ -895,11 +893,27 @@ async function renderImportHistory() {
     b.onclick = async () => {
       const r = await window.electronStore.readImport(b.dataset.path);
       if (!r) { setStatus('Cannot read ' + b.dataset.path + ' — moved or deleted?', 'err'); return; }
-      let j;
-      try { j = JSON.parse(r.text); } catch (e) { setStatus('Import failed: not valid JSON (' + e.message + ')', 'err'); return; }
-      if (j && j.app?.name === 'FindMe' && j.exportedAt) await importBackupText(r.name, j);
-      else await importGeojsonText(r.name, j);
+      await importElectronFile(r);
     };
+  });
+}
+
+/** Imports a file read by the desktop process ({ name, text }). */
+async function importElectronFile(r) {
+  let j;
+  try { j = JSON.parse(r.text); } catch (e) { setStatus('Import failed: not valid JSON (' + e.message + ')', 'err'); return; }
+  if (j && j.app?.name === 'FindMe' && j.exportedAt) await importBackupText(r.name, j);
+  else await importGeojsonText(r.name, j);
+  renderImportHistory();
+}
+
+/* Desktop: the backup picker opens a native dialog in the main process, so the
+ * renderer never receives (or needs) a local path. The web version keeps the file input. */
+if (window.electronStore) {
+  $('backupFile').addEventListener('click', async (e) => {
+    e.preventDefault(); // suppress the browser file input
+    const r = await window.electronStore.pickImport();
+    if (r) await importElectronFile(r);
   });
 }
 
@@ -1119,7 +1133,7 @@ function analyzePhases() {
     catPush(ph.cat, stA, stS, stI);
     const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
     const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
-    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: escHtml(ph.cat), cls: '' };
     const period = `${new Date(t0).toLocaleString(undefined, { hour12: false })} → ${new Date(t1).toLocaleTimeString(undefined, { hour12: false })}`;
     // Total distance + mean speed for moving phases (vehicle / walking).
     let distTxt = '';
@@ -1186,7 +1200,7 @@ function renderPhaseTimeline() {
   if (!host) return;
   if (!lastPhases.length) { host.innerHTML = ''; return; }
   host.innerHTML = '<h3>🧭 Phases <span class="hint">(click to isolate on map)</span></h3>' + lastPhases.map((ph, n) => {
-    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+    const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: escHtml(ph.cat), cls: '' };
     const t0 = new Date(ph.t0).toLocaleTimeString(undefined, { hour12: false });
     const t1 = new Date(ph.t1).toLocaleTimeString(undefined, { hour12: false });
     return `<div class="phase-mini ${meta.cls}${activePhase === n ? ' active' : ''}" data-phase="${n}">` +
@@ -1245,7 +1259,7 @@ function showPhaseDetail(n) {
   if (!host) return;
   const ph = lastPhases[n];
   if (!ph) { analyzePhases(); return; }
-  const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: ph.cat, cls: '' };
+  const meta = PHASE_CAT[ph.cat] || { icon: '❓', label: escHtml(ph.cat), cls: '' };
   const dts = ph.rows.slice(1).map((r) => r.dt);
   const accs = ph.rows.map((r) => r.acc);
   const speeds = ph.rows.slice(1).map((r) => r.speed);
@@ -1557,7 +1571,7 @@ function setStatus(msg, cls) {
 
 $('unlockBtn') && ($('unlockBtn').onclick = () => unlock());
 $('refreshBtn').onclick = refreshScan;
-$('backupFile').onchange = (e) => { const f = e.target.files[0]; if (f) { noteImport(f); importBackup(f); } };
+$('backupFile').onchange = (e) => { const f = e.target.files[0]; if (f) importBackup(f); };
 
 /* ---------- advanced menu: compare phones ---------- */
 
@@ -1573,7 +1587,6 @@ $('advCompareBtn').onclick = () => {
 async function loadCompareFile(input) {
   const f = input.files && input.files[0];
   if (!f) return;
-  noteImport(f);
   await importBackup(f);
   if (Object.keys(backups).length >= 2) { refreshBackupSelectors(); renderCompare(); }
 }
@@ -1605,7 +1618,7 @@ async function doDavConnect(creds) {
     const login = (creds && creds.login) || ($('davEmail') && $('davEmail').value.trim());
     const password = (creds && creds.password) || ($('davPassword') && $('davPassword').value);
     if (!login || !password) throw new Error('e-mail and app password required');
-    const r = await fetch('/api/webdav/login', {
+    const r = await apiFetch('/api/webdav/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ server, login, password }),
@@ -1650,16 +1663,16 @@ const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const utf8 = (s) => new TextEncoder().encode(s);
 
 async function davFileText(p) {
-  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p));
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(p));
   if (!r.ok) throw new Error(p + ' → HTTP ' + r.status);
   return r.text();
 }
 async function davPutFile(p, text) {
-  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'PUT', body: text });
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'PUT', body: text });
   if (!r.ok) throw new Error('PUT ' + p + ' → HTTP ' + r.status);
 }
 async function davDeleteFile(p) {
-  const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'DELETE' });
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(p), { method: 'DELETE' });
   if (!r.ok) throw new Error('DELETE ' + p + ' → HTTP ' + r.status);
 }
 
@@ -1673,6 +1686,7 @@ function openPairModal() {
   $('pairModal').hidden = false;
   $('pairModalClose').hidden = true;
   $('pairModalCancel').hidden = false;
+  setModalBusy(false);
   if (davConnected) startPairSession();
   else renderConnectStep();
 }
@@ -1686,7 +1700,7 @@ async function closePairModal(cancelled) {
   $('pairModal').hidden = true;
   if (cancelled) {
     if (!sealedSets) hideFolders(); // canceled before pairing → no folders
-    try { await fetch('/api/webdav/logout'); } catch (e) {}
+    try { await apiFetch('/api/webdav/logout'); } catch (e) {}
     davConnected = false;
     $('davDisconnectBtn').hidden = true;
     $('davStatus').textContent = 'Disconnected.';
@@ -1739,7 +1753,8 @@ function renderCheckStep() {
 function startPairSession() {
   if (pairing && pairing.pollTimer) clearInterval(pairing.pollTimer); // never two pollers
   const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  // 6-digit code from the CSPRNG (uniform enough: 2^32 mod 900000 bias is negligible here).
+  const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
   pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: 'wait-key', published: false, done: false, tries: 0, pollTimer: null };
   // Remove any stale keystore.sealed.viewer from an older pairing, so the wait-seal
   // poll below cannot pick it up (it would fail with the new session's passphrase).
@@ -1751,6 +1766,7 @@ function startPairSession() {
 }
 
 function renderQrStep() {
+  setModalBusy(false); // the connection check is over: buttons usable again
   $('pairModalBody').innerHTML = `
     <p class="pair-step-title">3/ Scan this QR code with the FindMe app</p>
     <p class="hint">On your phone: <b>FindMe → Settings → “Pair a desktop app…”</b> → scan the code.
@@ -1783,16 +1799,16 @@ function setWaitText(html) {
 }
 
 function renderDoneStep() {
+  setModalBusy(false);
   $('pairModalCancel').hidden = true;
   $('pairModalClose').hidden = false;
+  $('pairModalClose').disabled = false;
   showFolders();
   // Pairing succeeded → NOW persist the WebDAV credentials in the OS keychain,
   // so the next launch can reconnect automatically.
   if (window.electronWebdav && lastDavCreds) {
     window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {});
   }
-  $('pairModalCancel').hidden = true;
-  $('pairModalClose').hidden = false;
   $('pairModalBody').innerHTML =
     `<p class="pair-step-title">✔ Paired!</p>
      <p class="pair-wait-text">Your phone handed a fresh key to this desktop — the trace is now unlocked
@@ -1803,8 +1819,10 @@ function renderDoneStep() {
 function renderFailedStep(msg) {
   if (pairing) cancelPairing(true);
   hideFolders(); // failed → don't pull or display the FindMe folders
+  setModalBusy(false);
   $('pairModalCancel').hidden = true;
   $('pairModalClose').hidden = false;
+  $('pairModalClose').disabled = false;
   $('pairModalBody').innerHTML =
     `<p class="pair-step-title">✖ Pairing failed</p>
      <p class="pair-wait-text">${escHtml(msg)}</p>
@@ -1855,7 +1873,7 @@ async function pollPairing() {
         else return; // no device yet — keep waiting
       }
     }
-    const r = await fetch('/api/webdav/file?path=' + encodeURIComponent(pairing.viewerSealedPath));
+    const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pairing.viewerSealedPath));
     if (r.status === 404) return; // phone has not published yet — keep waiting
     if (!r.ok) return; // transient — keep waiting
     pairing.done = true;
@@ -1909,10 +1927,17 @@ async function publishPairingFile(phonePub) {
 $('pairBtn').onclick = openPairModal;
 $('pairModalCancel').onclick = () => closePairModal(true);
 $('pairModalClose').onclick = () => closePairModal(false);
+// Esc and a click on the dimmed backdrop dismiss the dialog (Cancel while in progress, Close after).
+function dismissPairModal() {
+  if ($('pairModal').hidden) return;
+  if ($('pairModalClose').hidden) closePairModal(true); else closePairModal(false);
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') dismissPairModal(); });
+$('pairModal').addEventListener('click', (e) => { if (e.target === e.currentTarget) dismissPairModal(); });
 
 $('davDisconnectBtn').onclick = async () => {
   await cancelPairing(true); // stop any pending pairing poll
-  await fetch('/api/webdav/logout');
+  await apiFetch('/api/webdav/logout');
   davConnected = false;
   lastDavCreds = null;
   $('davDisconnectBtn').hidden = true;

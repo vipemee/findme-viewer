@@ -93,7 +93,7 @@
       setStatus("Pair this desktop with your phone (\u{1F517}) to connect to your Murena workspace and see the trace.", "");
       return;
     }
-    const r = await fetch("/api/webdav/scan?path=" + encodeURIComponent(davRoot));
+    const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(davRoot));
     scanData = await r.json();
     $("rootPath").textContent = scanData.root;
     renderTree(scanData.tree);
@@ -194,7 +194,7 @@
     showStore(p);
   }
   async function fetchFile(p) {
-    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p));
+    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p));
     if (!r.ok)
       throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
@@ -379,15 +379,18 @@
     const i = Math.min(pts.length - 1, Math.floor(replay.pos));
     $("replayTime").textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : "";
   }
+  function apiFetch(url, opts = {}) {
+    return fetch(url, { ...opts, headers: { "X-FindMe-Client": "1", ...opts.headers || {} } });
+  }
   function fmtTs(ts) {
     const d = new Date(ts);
     if (isNaN(d))
-      return ts;
+      return "invalid time";
     const utc = d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return d.toLocaleString(void 0, { hour12: false }) + "  (" + utc + ")";
   }
   function escHtml(s) {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function toPtsLocal(features) {
     return (features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => ({ f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts: f.properties?.timestamp || "", dts: f.properties?.replaced_timestamp || f.properties?.timestamp || "", t: Date.parse(f.properties?.timestamp || "") || 0 })).sort((a, b) => a.ts.localeCompare(b.ts));
@@ -904,18 +907,6 @@ ${rBlocks.join(",\n")}
     }
     await importBackupText(file.name, j);
   }
-  async function noteImport(file) {
-    if (!window.electronStore)
-      return;
-    try {
-      const p = window.electronStore.pathForFile(file);
-      if (p) {
-        await window.electronStore.historyAdd(p);
-        renderImportHistory();
-      }
-    } catch (e) {
-    }
-  }
   async function renderImportHistory() {
     const host = $("importHistory"), sec = $("historySection");
     if (!host || !sec || !window.electronStore)
@@ -930,18 +921,30 @@ ${rBlocks.join(",\n")}
           setStatus("Cannot read " + b.dataset.path + " \u2014 moved or deleted?", "err");
           return;
         }
-        let j;
-        try {
-          j = JSON.parse(r.text);
-        } catch (e) {
-          setStatus("Import failed: not valid JSON (" + e.message + ")", "err");
-          return;
-        }
-        if (j && j.app?.name === "FindMe" && j.exportedAt)
-          await importBackupText(r.name, j);
-        else
-          await importGeojsonText(r.name, j);
+        await importElectronFile(r);
       };
+    });
+  }
+  async function importElectronFile(r) {
+    let j;
+    try {
+      j = JSON.parse(r.text);
+    } catch (e) {
+      setStatus("Import failed: not valid JSON (" + e.message + ")", "err");
+      return;
+    }
+    if (j && j.app?.name === "FindMe" && j.exportedAt)
+      await importBackupText(r.name, j);
+    else
+      await importGeojsonText(r.name, j);
+    renderImportHistory();
+  }
+  if (window.electronStore) {
+    $("backupFile").addEventListener("click", async (e) => {
+      e.preventDefault();
+      const r = await window.electronStore.pickImport();
+      if (r)
+        await importElectronFile(r);
     });
   }
   var appMode = "murena";
@@ -1140,7 +1143,7 @@ ${rBlocks.join(",\n")}
       catPush(ph.cat, stA, stS, stI);
       const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
       const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
-      const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
+      const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: escHtml(ph.cat), cls: "" };
       const period = `${new Date(t0).toLocaleString(void 0, { hour12: false })} \u2192 ${new Date(t1).toLocaleTimeString(void 0, { hour12: false })}`;
       let distTxt = "";
       if (ph.cat === "vehicle" || ph.cat === "walking") {
@@ -1204,7 +1207,7 @@ ${rBlocks.join(",\n")}
       return;
     }
     host.innerHTML = '<h3>\u{1F9ED} Phases <span class="hint">(click to isolate on map)</span></h3>' + lastPhases.map((ph, n) => {
-      const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
+      const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: escHtml(ph.cat), cls: "" };
       const t0 = new Date(ph.t0).toLocaleTimeString(void 0, { hour12: false });
       const t1 = new Date(ph.t1).toLocaleTimeString(void 0, { hour12: false });
       return `<div class="phase-mini ${meta.cls}${activePhase === n ? " active" : ""}" data-phase="${n}"><span class="phase-icon">${meta.icon}</span> <b>#${n + 1} ${meta.label}</b><span class="phase-meta">${ph.rows.length} pts \xB7 ${t0}\u2192${t1}</span></div>`;
@@ -1270,7 +1273,7 @@ ${rBlocks.join(",\n")}
       analyzePhases();
       return;
     }
-    const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: ph.cat, cls: "" };
+    const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: escHtml(ph.cat), cls: "" };
     const dts = ph.rows.slice(1).map((r) => r.dt);
     const accs = ph.rows.map((r) => r.acc);
     const speeds = ph.rows.slice(1).map((r) => r.speed);
@@ -1590,10 +1593,8 @@ ${rBlocks.join(",\n")}
   $("refreshBtn").onclick = refreshScan;
   $("backupFile").onchange = (e) => {
     const f = e.target.files[0];
-    if (f) {
-      noteImport(f);
+    if (f)
       importBackup(f);
-    }
   };
   $("advCompareBtn").onclick = () => {
     $("comparePickers").hidden = false;
@@ -1608,7 +1609,6 @@ ${rBlocks.join(",\n")}
     const f = input.files && input.files[0];
     if (!f)
       return;
-    noteImport(f);
     await importBackup(f);
     if (Object.keys(backups).length >= 2) {
       refreshBackupSelectors();
@@ -1655,7 +1655,7 @@ ${rBlocks.join(",\n")}
       const password = creds && creds.password || $("davPassword") && $("davPassword").value;
       if (!login || !password)
         throw new Error("e-mail and app password required");
-      const r = await fetch("/api/webdav/login", {
+      const r = await apiFetch("/api/webdav/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ server, login, password })
@@ -1703,18 +1703,18 @@ ${rBlocks.join(",\n")}
   var unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   var utf8 = (s) => new TextEncoder().encode(s);
   async function davFileText(p) {
-    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p));
+    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p));
     if (!r.ok)
       throw new Error(p + " \u2192 HTTP " + r.status);
     return r.text();
   }
   async function davPutFile(p, text) {
-    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "PUT", body: text });
+    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "PUT", body: text });
     if (!r.ok)
       throw new Error("PUT " + p + " \u2192 HTTP " + r.status);
   }
   async function davDeleteFile(p) {
-    const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "DELETE" });
+    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "DELETE" });
     if (!r.ok)
       throw new Error("DELETE " + p + " \u2192 HTTP " + r.status);
   }
@@ -1726,6 +1726,7 @@ ${rBlocks.join(",\n")}
     $("pairModal").hidden = false;
     $("pairModalClose").hidden = true;
     $("pairModalCancel").hidden = false;
+    setModalBusy(false);
     if (davConnected)
       startPairSession();
     else
@@ -1742,7 +1743,7 @@ ${rBlocks.join(",\n")}
       if (!sealedSets)
         hideFolders();
       try {
-        await fetch("/api/webdav/logout");
+        await apiFetch("/api/webdav/logout");
       } catch (e) {
       }
       davConnected = false;
@@ -1798,7 +1799,7 @@ ${rBlocks.join(",\n")}
     if (pairing && pairing.pollTimer)
       clearInterval(pairing.pollTimer);
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const code = String(Math.floor(1e5 + Math.random() * 9e5));
+    const code = String(1e5 + crypto.getRandomValues(new Uint32Array(1))[0] % 9e5);
     pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: "wait-key", published: false, done: false, tries: 0, pollTimer: null };
     if (scanData) {
       const stale = findFile(scanData.tree, "keystore.sealed.viewer");
@@ -1809,6 +1810,7 @@ ${rBlocks.join(",\n")}
     renderQrStep();
   }
   function renderQrStep() {
+    setModalBusy(false);
     $("pairModalBody").innerHTML = `
     <p class="pair-step-title">3/ Scan this QR code with the FindMe app</p>
     <p class="hint">On your phone: <b>FindMe \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D</b> \u2192 scan the code.
@@ -1839,15 +1841,15 @@ ${rBlocks.join(",\n")}
       el.innerHTML = html;
   }
   function renderDoneStep() {
+    setModalBusy(false);
     $("pairModalCancel").hidden = true;
     $("pairModalClose").hidden = false;
+    $("pairModalClose").disabled = false;
     showFolders();
     if (window.electronWebdav && lastDavCreds) {
       window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
       });
     }
-    $("pairModalCancel").hidden = true;
-    $("pairModalClose").hidden = false;
     $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2714 Paired!</p>
      <p class="pair-wait-text">Your phone handed a fresh key to this desktop \u2014 the trace is now unlocked
      here (key stored in the OS keychain). Compare the fingerprint shown by the app with the one shown
@@ -1857,8 +1859,10 @@ ${rBlocks.join(",\n")}
     if (pairing)
       cancelPairing(true);
     hideFolders();
+    setModalBusy(false);
     $("pairModalCancel").hidden = true;
     $("pairModalClose").hidden = false;
+    $("pairModalClose").disabled = false;
     $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2716 Pairing failed</p>
      <p class="pair-wait-text">${escHtml(msg)}</p>
      <p><button id="pairRetryBtn">Retry</button></p>`;
@@ -1916,7 +1920,7 @@ ${rBlocks.join(",\n")}
             return;
         }
       }
-      const r = await fetch("/api/webdav/file?path=" + encodeURIComponent(pairing.viewerSealedPath));
+      const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pairing.viewerSealedPath));
       if (r.status === 404)
         return;
       if (!r.ok)
@@ -1991,9 +1995,25 @@ ${rBlocks.join(",\n")}
   $("pairBtn").onclick = openPairModal;
   $("pairModalCancel").onclick = () => closePairModal(true);
   $("pairModalClose").onclick = () => closePairModal(false);
+  function dismissPairModal() {
+    if ($("pairModal").hidden)
+      return;
+    if ($("pairModalClose").hidden)
+      closePairModal(true);
+    else
+      closePairModal(false);
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape")
+      dismissPairModal();
+  });
+  $("pairModal").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget)
+      dismissPairModal();
+  });
   $("davDisconnectBtn").onclick = async () => {
     await cancelPairing(true);
-    await fetch("/api/webdav/logout");
+    await apiFetch("/api/webdav/logout");
     davConnected = false;
     lastDavCreds = null;
     $("davDisconnectBtn").hidden = true;

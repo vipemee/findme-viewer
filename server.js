@@ -39,12 +39,52 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-/** Recursively walks the root and describes each folder/file. */
+/* Content-Security-Policy for the UI: scripts only from this origin (no inline
+ * scripts), map tiles from OpenStreetMap, nothing else. Leaflet and the code
+ * set inline styles at runtime, hence 'unsafe-inline' for styles only. */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://*.tile.openstreetmap.org",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
+
+/* Local API guard against DNS rebinding and cross-site requests:
+ *  - the Host header must name the loopback interface (a rebinding attacker's
+ *    domain is rejected);
+ *  - an Origin header, when sent, must also be loopback;
+ *  - /api/* calls must carry X-FindMe-Client, a non-simple header that a
+ *    cross-site page cannot add without a CORS preflight (which we never allow). */
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
+function apiRequestAllowed(req) {
+  if (!LOOPBACK_HOST.test(req.headers.host || '')) return false;
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      if (!LOOPBACK_HOST.test(new URL(origin).host)) return false;
+    } catch (e) { return false; }
+  }
+  return req.headers['x-findme-client'] === '1';
+}
+
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
   res.end(body);
 }
+
+const MAX_PUT_BYTES = 1024 * 1024; // pairing files are a few KB; refuse anything large
 
 /* ---------- WebDAV proxy to the real Murena workspace ----------
  * Credentials live in memory only (module-level `davSession`), never persisted,
@@ -152,7 +192,13 @@ async function davScan(base, relDir, auth, depth = 0) {
 /** Creates the HTTP server: static UI from public/ + the WebDAV proxy API. */
 function createServer() {
   return http.createServer((req, res) => {
-    const u = new URL(req.url, 'http://localhost');
+    let u;
+    try { u = new URL(req.url, 'http://localhost'); } catch (e) { res.writeHead(400); res.end('bad request'); return; }
+
+    if (u.pathname.startsWith('/api/') && !apiRequestAllowed(req)) {
+      sendJson(res, 403, { error: 'forbidden: local API requires the viewer client header on a loopback host' });
+      return;
+    }
 
     if (u.pathname === '/api/webdav/login' && req.method === 'POST') {
       let body = '';
@@ -220,21 +266,33 @@ function createServer() {
         .catch((e) => sendJson(res, 502, { error: String(e.message || e) }));
       if (req.method === 'DELETE') { send('DELETE'); return; }
       const chunks = [];
-      req.on('data', (c) => chunks.push(c));
+      let size = 0;
+      let tooBig = false;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > MAX_PUT_BYTES) { tooBig = true; req.destroy(); return; }
+        chunks.push(c);
+      });
+      req.on('error', () => {}); // aborted upload: nothing to answer
       req.on('end', async () => {
-        const body = Buffer.concat(chunks);
-        // PUT into a missing folder returns 409: MKCOL the parent chain, then retry once.
-        let r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
-        if (r.code === 409) {
-          const segs = rel.split('/').filter(Boolean);
-          for (let i = 1; i < segs.length; i++) {
-            const parent = davJoin(davSession.base, segs.slice(0, i).join('/'));
-            await davRequest('MKCOL', parent, davSession.auth, null, null).catch(() => {}); // 405 = already exists
+        if (tooBig) { sendJson(res, 413, { error: 'body too large' }); return; }
+        try {
+          const body = Buffer.concat(chunks);
+          // PUT into a missing folder returns 409: MKCOL the parent chain, then retry once.
+          let r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
+          if (r.code === 409) {
+            const segs = rel.split('/').filter(Boolean);
+            for (let i = 1; i < segs.length; i++) {
+              const parent = davJoin(davSession.base, segs.slice(0, i).join('/'));
+              await davRequest('MKCOL', parent, davSession.auth, null, null).catch(() => {}); // 405 = already exists
+            }
+            r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
           }
-          r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
+          if (r.code >= 200 && r.code < 300) sendJson(res, 200, { ok: true });
+          else sendJson(res, r.code === 401 || r.code === 403 ? 401 : 502, { error: 'PUT HTTP ' + r.code });
+        } catch (e) {
+          sendJson(res, 502, { error: String(e.message || e) });
         }
-        if (r.code >= 200 && r.code < 300) sendJson(res, 200, { ok: true });
-        else sendJson(res, r.code === 401 || r.code === 403 ? 401 : 502, { error: 'PUT HTTP ' + r.code });
       });
       return;
     }
@@ -258,7 +316,8 @@ function createServer() {
     }
 
     // Static files from public/
-    let p = decodeURIComponent(u.pathname);
+    let p;
+    try { p = decodeURIComponent(u.pathname); } catch (e) { res.writeHead(400); res.end('bad request'); return; }
     if (p === '/') p = '/index.html';
     const abs = path.join(PUBLIC, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
     if (!abs.startsWith(PUBLIC)) {
@@ -271,6 +330,7 @@ function createServer() {
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream',
         'Cache-Control': 'no-cache', // always serve the latest bundle.js after `npm run build`
+        ...SECURITY_HEADERS,
       });
       res.end(data);
     });

@@ -1,12 +1,14 @@
 /**
  * Preload — exposes a minimal, explicit bridge to the renderer:
- *  - OS-secret (keychain) storage for the Murena passphrase;
- *  - import history (local file paths) + re-reading those files.
- * contextIsolation stays on; nodeIntegration stays off.
+ *  - OS-secret (keychain) storage for the Murena passphrase and WebDAV login;
+ *  - import: native file picker (main process) + "Recent imports" re-read.
+ * The renderer never gets a path it can read from; the main process checks
+ * the sender of every call (see electron/main.cjs).
+ * contextIsolation and sandbox stay on; nodeIntegration stays off.
  */
 'use strict';
 
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronSecret', {
   get: () => ipcRenderer.invoke('findme-secret-get'),
@@ -21,8 +23,7 @@ contextBridge.exposeInMainWorld('electronWebdav', {
 });
 
 contextBridge.exposeInMainWorld('electronStore', {
-  pathForFile: (file) => webUtils.getPathForFile(file),
+  pickImport: () => ipcRenderer.invoke('findme-import-pick'), // { name, text } | null
   historyList: () => ipcRenderer.invoke('findme-history-list'),
-  historyAdd: (p) => ipcRenderer.invoke('findme-history-add', p),
   readImport: (p) => ipcRenderer.invoke('findme-import-read', p),
 });
