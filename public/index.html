@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FindMe Viewer — local trace</title>
+  <title>HopMap Viewer — local trace</title>
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="stylesheet" href="/vendor/leaflet.css">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <aside id="sidebar">
-    <div class="dock-head"><h1>FindMe Viewer</h1><button id="leftCollapse" class="collapse" title="Collapse panel">◀</button></div>
+    <div class="dock-head"><h1>HopMap Viewer</h1><button id="leftCollapse" class="collapse" title="Collapse panel" aria-label="Collapse left panel">◀</button></div>
     <div class="tabs">
       <button id="tabMurena" class="tab on">🔴 Murena live</button>
       <button id="tabImport" class="tab">📥 Import backup</button>
@@ -19,8 +19,8 @@
     <div id="viewImport" hidden>
       <details open>
         <summary>Import phone backup</summary>
-        <p class="hint">Load a <code>findme-backup-*.json</code> export from the Android app (Settings → Export). If it contains a trace, it is displayed on the map (filtered + raw layers, ← → to step through points). Live refresh from the Murena folder is paused while in this mode.</p>
-        <input type="file" id="backupFile" accept=".json,application/json">
+        <p class="hint">Load a <code>hopmap-backup-*.json</code> export from the Android app (Settings → Export; <code>findme-backup-*.json</code> from the old FindMe app also works), or a plaintext GeoJSON trace. If it contains a trace, it is displayed on the map (filtered + raw layers, ← → to step through points). Live refresh from the Murena folder is paused while in this mode.</p>
+        <input type="file" id="backupFile" accept=".json,.geojson,application/json,application/geo+json">
       </details>
 
       <details id="historySection" hidden>
@@ -41,7 +41,8 @@
         <button id="pairBtn" class="mini">🔗 Pair this desktop with my phone</button>
         <button id="davDisconnectBtn" class="mini" hidden>Disconnect</button>
       </p>
-      <span id="davStatus" class="status"></span>
+      <p id="pairHint" class="warn-box" hidden>⚠ This desktop is not paired with your phone yet. If you lose your phone, you won’t be able to see where it is from here. Pair it now, while you still have it.</p>
+      <span id="davStatus" class="status" role="status" aria-live="polite"></span>
 
       <div id="foldersSection" hidden>
         <h2>Folders</h2>
@@ -52,13 +53,13 @@
     </div>
 
     <details id="geojsonSection" hidden>
-      <summary>GeoJSON (trace parcourable avec ← →)</summary>
+      <summary>GeoJSON (step through the trace with ← →)</summary>
       <pre id="geojsonRaw" class="raw"></pre>
     </details>
 
     <details id="advancedMenu">
       <summary>⚙ Advanced</summary>
-      <p><button id="forgetSecretBtn" class="mini" hidden title="Remove the passphrase saved in the OS keychain">🗑 Forget saved account</button></p>
+      <p><button id="forgetSecretBtn" class="mini" hidden title="Remove the pairing key and the Murena login saved in the OS keychain">🗑 Forget saved account</button></p>
       <p><button id="advCompareBtn" class="mini">⚖️ Compare phones</button></p>
       <div id="comparePickers" hidden>
         <p class="hint">Choose the 2 backup JSON files: the reference (dev phone) and the phone to compare.</p>
@@ -76,10 +77,10 @@
     </div>
     <div id="mapWrap">
     <div id="map">
-    <button id="followBtn" class="on" title="Back to auto-centering on the latest position">🎯</button>
+    <button id="followBtn" class="on" title="Back to auto-centering on the latest position" aria-label="Follow the latest position">🎯</button>
     <div id="replayBar" hidden>
-      <button id="playBtn" title="Play / pause">▶</button>
-      <input type="range" id="seek" min="0" max="0" value="0" step="1">
+      <button id="playBtn" title="Play / pause" aria-label="Play or pause the replay">▶</button>
+      <input type="range" id="seek" aria-label="Replay position" min="0" max="0" value="0" step="1">
       <span id="replayTime" class="replay-time"></span>
       <select id="speed" title="Playback speed">
         <option value="1">1×</option>
@@ -103,7 +104,7 @@
     </div>
   </main>
   <aside id="rightDock">
-    <div class="dock-head"><h2>Trace &amp; point</h2><button id="rightCollapse" class="collapse" title="Collapse panel">▶</button></div>
+    <div class="dock-head"><h2>Trace &amp; point</h2><button id="rightCollapse" class="collapse" title="Collapse panel" aria-label="Collapse right panel">▶</button></div>
     <div id="modeBadge" class="mode-badge">🔴 murena live</div>
     <div class="dock-body">
       <div class="seg">
@@ -112,17 +113,17 @@
       </div>
       <button id="rejectedToggle" class="toggle on" disabled>⚠ Rejected points</button>
       <button id="downloadGeojson" class="toggle" disabled>⬇ Download GeoJSON (decrypted, local)</button>
-      <p class="hint">With the map focused, ← → steps through the selected trace's points. The rejected toggle is only available in raw mode.</p>
+      <p class="hint"><kbd>←</kbd> <kbd>→</kbd> (map focused) step through the selected trace's points. The rejected toggle is only available in raw mode.</p>
       <div id="pointInfo" class="point-info"><p class="hint">No point selected yet — use ← → or click a map point.</p></div>
       <div id="phaseTimeline" class="phase-timeline"></div>
     </div>
   </aside>
-  <button id="leftTab" class="edge-tab left" title="Show left panel">☰</button>
-  <button id="rightTab" class="edge-tab right" title="Show right panel">☰</button>
+  <button id="leftTab" class="edge-tab left" title="Show left panel" aria-label="Show left panel">☰</button>
+  <button id="rightTab" class="edge-tab right" title="Show right panel" aria-label="Show right panel">☰</button>
   <div id="pairModal" class="modal-overlay" hidden>
-    <div class="modal-card">
-      <h2>🔗 Pair this desktop with your phone</h2>
-      <div id="pairModalBody"></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pairModalTitle">
+      <h2 id="pairModalTitle">🔗 Pair this desktop with your phone</h2>
+      <div id="pairModalBody" aria-live="polite"></div>
       <p class="modal-actions">
         <button id="pairModalCancel" class="mini">✖ Cancel</button>
         <button id="pairModalClose" class="mini" hidden>Close</button>
@@ -131,7 +132,6 @@
   </div>
   <script src="/vendor/leaflet.js"></script>
   <script src="/vendor/qrcode.min.js"></script>
-  <script src="/vendor/x25519.js"></script>
   <script src="/bundle.js"></script>
 </body>
 </html>

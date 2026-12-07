@@ -26,7 +26,7 @@ code { background: #11151d; padding: 1px 4px; border-radius: 3px; font-size: 11p
   background: #3b82f6; color: #fff;
 }
 #sidebar button.mini { padding: 2px 8px; font-size: 11px; }
-#sidebar button:disabled { background: #3a4356; cursor: default; }
+#sidebar button:disabled { background: #3a4356; color: #c3c9d6; cursor: default; }
 .status { font-size: 11px; margin-left: 6px; }
 .status.ok { color: #4ade80; }
 .status.err { color: #f87171; }
@@ -200,6 +200,11 @@ td.pt-check { font-size: 10px; }
 .modal-card .modal-actions { align-items: center; }
 .modal-card p { margin: 8px 0; }
 .modal-card p:has(button) { display: flex; gap: 8px; justify-content: flex-end; }
+.modal-card p.center:has(button), .modal-card .center { justify-content: center; text-align: center; }
+.pair-qr { display: flex; justify-content: center; margin: 8px 0; }
+.pair-qr img { image-rendering: pixelated; }
+.warn-box { background: #3b2a10; border: 1px solid #f59e0b; color: #fde68a; border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+kbd { border: 1px solid #64748b; border-radius: 3px; padding: 0 4px; font-size: 11px; }
 
 /* ---------- collapsible docks ---------- */
 .edge-tab {

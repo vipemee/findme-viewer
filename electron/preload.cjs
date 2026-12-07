@@ -11,19 +11,19 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronSecret', {
-  get: () => ipcRenderer.invoke('findme-secret-get'),
-  set: (v) => ipcRenderer.invoke('findme-secret-set', v),
-  clear: () => ipcRenderer.invoke('findme-secret-clear'),
+  get: () => ipcRenderer.invoke('hopmap-secret-get'),
+  set: (v) => ipcRenderer.invoke('hopmap-secret-set', v),
+  clear: () => ipcRenderer.invoke('hopmap-secret-clear'),
 });
 
 contextBridge.exposeInMainWorld('electronWebdav', {
-  get: () => ipcRenderer.invoke('findme-webdav-get'),
-  set: (v) => ipcRenderer.invoke('findme-webdav-set', v),
-  clear: () => ipcRenderer.invoke('findme-webdav-clear'),
+  get: () => ipcRenderer.invoke('hopmap-webdav-get'),
+  set: (v) => ipcRenderer.invoke('hopmap-webdav-set', v),
+  clear: () => ipcRenderer.invoke('hopmap-webdav-clear'),
 });
 
 contextBridge.exposeInMainWorld('electronStore', {
-  pickImport: () => ipcRenderer.invoke('findme-import-pick'), // { name, text } | null
-  historyList: () => ipcRenderer.invoke('findme-history-list'),
-  readImport: (p) => ipcRenderer.invoke('findme-import-read', p),
+  pickImport: () => ipcRenderer.invoke('hopmap-import-pick'), // { name, text } | null
+  historyList: () => ipcRenderer.invoke('hopmap-history-list'),
+  readImport: (p) => ipcRenderer.invoke('hopmap-import-read', p),
 });

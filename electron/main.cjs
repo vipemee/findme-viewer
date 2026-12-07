@@ -1,12 +1,12 @@
 /**
- * FindMe Viewer — Electron main process.
+ * HopMap Viewer — Electron main process.
  *
  * Starts the local server in-process (127.0.0.1 only, random free port)
  * and opens it in a desktop window. The server still decrypts nothing:
- * all decryption happens in the renderer (WebCrypto), no data leaves
- * the machine (OSM tiles are the only external requests).
+ * all decryption happens in the renderer (WebCrypto). Network traffic: OSM
+ * tiles and the WebDAV calls to the user's own Murena account, nothing else.
  *
- * Security boundary (FINDME_WORKPLAN W0-4):
+ * Security boundary (work plan W0-4):
  *  - every IPC handler checks that the call comes from the main frame of
  *    the app's own loopback origin;
  *  - the window never navigates away from the app origin: external links
@@ -60,15 +60,15 @@ function openExternalSafe(url) {
   } catch (e) { /* not a URL: ignore */ }
 }
 
-/* ---------- OS-secret storage of the Murena passphrase ----------
+/* ---------- OS-secret storage of the pairing key ----------
  * safeStorage encrypts with the OS keychain (DPAPI / Keychain / libsecret).
- * The ciphertext lives in userData/account.sealed; the renderer never sees
- * the raw key. If the OS provides no secret service (isEncryptionAvailable
+ * Holds {v:2, passphrase, sealedPath} from pairing v2. The ciphertext lives in
+ * userData/account.sealed. If the OS provides no secret service (isEncryptionAvailable
  * false, e.g. headless Linux), the app falls back to memory-only. */
 
 function secretFile() { return path.join(app.getPath('userData'), 'account.sealed'); }
 
-handle('findme-secret-get', () => {
+handle('hopmap-secret-get', () => {
   try {
     if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
     const f = secretFile();
@@ -79,13 +79,13 @@ handle('findme-secret-get', () => {
   }
 });
 
-handle('findme-secret-set', (_e, value) => {
+handle('hopmap-secret-set', (_e, value) => {
   if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
   fs.writeFileSync(secretFile(), safeStorage.encryptString(value));
   return true;
 });
 
-handle('findme-secret-clear', () => {
+handle('hopmap-secret-clear', () => {
   try { fs.unlinkSync(secretFile()); } catch (e) { /* not present */ }
   return true;
 });
@@ -95,7 +95,7 @@ handle('findme-secret-clear', () => {
 
 function webdavFile() { return path.join(app.getPath('userData'), 'webdav.sealed'); }
 
-handle('findme-webdav-get', () => {
+handle('hopmap-webdav-get', () => {
   try {
     if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
     const f = webdavFile();
@@ -106,13 +106,13 @@ handle('findme-webdav-get', () => {
   }
 });
 
-handle('findme-webdav-set', (_e, value) => {
+handle('hopmap-webdav-set', (_e, value) => {
   if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
   fs.writeFileSync(webdavFile(), safeStorage.encryptString(value));
   return true;
 });
 
-handle('findme-webdav-clear', () => {
+handle('hopmap-webdav-clear', () => {
   try { fs.unlinkSync(webdavFile()); } catch (e) { /* not present */ }
   return true;
 });
@@ -142,14 +142,14 @@ function readImportFile(p) {
   return { name: path.basename(p), text: fs.readFileSync(p, 'utf8') };
 }
 
-handle('findme-history-list', () => readHistory());
+handle('hopmap-history-list', () => readHistory());
 
 /* The user picks a backup/GeoJSON file in a native dialog opened by the main process. */
-handle('findme-import-pick', async () => {
+handle('hopmap-import-pick', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: 'Import a FindMe backup or GeoJSON trace',
+    title: 'Import a HopMap backup or GeoJSON trace',
     properties: ['openFile'],
-    filters: [{ name: 'FindMe backup / GeoJSON', extensions: ['json', 'geojson'] }],
+    filters: [{ name: 'HopMap backup / GeoJSON', extensions: ['json', 'geojson'] }],
   });
   if (res.canceled || !res.filePaths.length) return null;
   const p = res.filePaths[0];
@@ -159,7 +159,7 @@ handle('findme-import-pick', async () => {
 });
 
 /* Re-import from "Recent imports": only paths that a dialog pick recorded in history. */
-handle('findme-import-read', (_e, p) => {
+handle('hopmap-import-read', (_e, p) => {
   try {
     if (typeof p !== 'string' || !IMPORT_EXT.test(p) || !readHistory().includes(p)) return null;
     if (!fs.existsSync(p)) return null;
@@ -189,8 +189,8 @@ async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
-    title: 'FindMe Viewer',
-    icon: path.join(__dirname, 'icon.png'), // same pin icon as the FindMe Android app
+    title: 'HopMap Viewer',
+    icon: path.join(__dirname, 'icon.png'), // same pin icon as the Android app
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

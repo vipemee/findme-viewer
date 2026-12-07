@@ -2,20 +2,21 @@
   // src/decrypt.js
   var MAGIC = "FNDMKEY1";
   var PBKDF2_ITERATIONS = 6e5;
+  var TRACE_KINDS = ["hopmap-trace", "findme-trace"];
   function toU8(x) {
     return x instanceof Uint8Array ? x : new Uint8Array(x);
   }
-  async function unsealKeystore(sealedBytes, passphrase2) {
+  async function unsealKeystore(sealedBytes, passphrase) {
     const buf = toU8(sealedBytes);
     const magic = new TextDecoder().decode(buf.slice(0, 8));
     if (magic !== MAGIC)
-      throw new Error("Unknown sealed key format (magic)");
+      throw new Error("Unknown sealed file format");
     const salt = buf.slice(8, 24);
     const iv = buf.slice(24, 36);
     const ciphertext = buf.slice(36);
     const keyMaterial = await crypto.subtle.importKey(
       "raw",
-      new TextEncoder().encode(passphrase2),
+      new TextEncoder().encode(passphrase),
       "PBKDF2",
       false,
       ["deriveKey"]
@@ -31,18 +32,18 @@
     try {
       plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
     } catch (e) {
-      throw new Error("Wrong passphrase for this sealed file (pairing session mismatch \u2014 a keystore.sealed.viewer from an older pairing may still be on the phone). Retry the pairing from the phone: FindMe \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D \u2192 scan the new QR.");
+      throw new Error("This trace was sealed for another pairing. Pair this desktop again: HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D.");
     }
     const text = new TextDecoder().decode(plain);
     try {
       return JSON.parse(text);
     } catch (e) {
-      throw new Error("Non-JSON content \u2014 old format (raw MLS state). Re-export the sealed key from the up-to-date Android app (Settings).");
+      throw new Error("Decrypted, but the content is not a trace (old format). Update the phone app and pair again.");
     }
   }
   function traceSets(envelope) {
-    if (!envelope || envelope.kind !== "findme-trace") {
-      throw new Error("Enveloppe inconnue (kind=" + (envelope && envelope.kind) + ")");
+    if (!envelope || !TRACE_KINDS.includes(envelope.kind)) {
+      throw new Error("Unknown sealed content (kind=" + (envelope && envelope.kind) + ")");
     }
     if (Array.isArray(envelope.filtered) && Array.isArray(envelope.raw)) {
       return { filtered: envelope.filtered, raw: envelope.raw };
@@ -50,7 +51,207 @@
     if (Array.isArray(envelope.features)) {
       return { filtered: envelope.features, raw: envelope.features };
     }
-    throw new Error("Enveloppe inconnue (pas de features)");
+    throw new Error("Unknown sealed content (no trace)");
+  }
+
+  // src/x25519.mjs
+  var P = (1n << 255n) - 19n;
+  var A24 = 121665n;
+  function leToInt(b) {
+    let v = 0n;
+    for (let i = 31; i >= 0; i--)
+      v = v << 8n | BigInt(b[i]);
+    return v;
+  }
+  function intToLe(v) {
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) {
+      out[i] = Number(v & 255n);
+      v >>= 8n;
+    }
+    return out;
+  }
+  function modPow(base, exp, m) {
+    let result = 1n, b = base % m, e = exp;
+    while (e > 0n) {
+      if (e & 1n)
+        result = result * b % m;
+      b = b * b % m;
+      e >>= 1n;
+    }
+    return result;
+  }
+  function cswap(swap, a, b) {
+    const mask = 0n - swap;
+    const t = (a ^ b) & mask;
+    return [a ^ t, b ^ t];
+  }
+  function ladder(kBytes, uBytes) {
+    if (kBytes.length !== 32 || uBytes.length !== 32)
+      throw new Error("X25519: keys must be 32 bytes");
+    const k = new Uint8Array(kBytes);
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    const kInt = leToInt(k);
+    const u = new Uint8Array(uBytes);
+    u[31] &= 127;
+    const x1 = leToInt(u) % P;
+    let x2 = 1n, z2 = 0n, x3 = x1, z3 = 1n, swap = 0n;
+    for (let t = 254; t >= 0; t--) {
+      const kt = kInt >> BigInt(t) & 1n;
+      const ns = swap ^ kt;
+      [x2, x3] = cswap(ns, x2, x3);
+      [z2, z3] = cswap(ns, z2, z3);
+      swap = kt;
+      const A = (x2 + z2) % P;
+      const AA = A * A % P;
+      const B = (x2 - z2 + P) % P;
+      const BB = B * B % P;
+      const E = (AA - BB + P) % P;
+      const C = (x3 + z3) % P;
+      const D = (x3 - z3 + P) % P;
+      const DA = D * A % P;
+      const CB = C * B % P;
+      x3 = (DA + CB) * (DA + CB) % P;
+      const diff = (DA - CB + P) % P;
+      z3 = x1 * (diff * diff % P) % P;
+      x2 = AA * BB % P;
+      z2 = E * ((AA + A24 * E % P) % P) % P;
+    }
+    [x2, x3] = cswap(swap, x2, x3);
+    [z2, z3] = cswap(swap, z2, z3);
+    return intToLe(x2 * modPow(z2, P - 2n, P) % P);
+  }
+  var BASE_POINT = (() => {
+    const b = new Uint8Array(32);
+    b[0] = 9;
+    return b;
+  })();
+  function x25519(priv, peerPub) {
+    const out = ladder(priv, peerPub);
+    if (out.every((b) => b === 0))
+      throw new Error("X25519: low-order public key refused");
+    return out;
+  }
+  function x25519Public(priv) {
+    return ladder(priv, BASE_POINT);
+  }
+
+  // src/pairing.mjs
+  var enc = new TextEncoder();
+  var LABEL = enc.encode("HopMap-pair-v2");
+  var LABEL_KEYS = enc.encode("HopMap-pair-v2 keys");
+  var LABEL_SAS = enc.encode("HopMap-pair-v2 sas");
+  var QR_PREFIX = "hopmap-pair:v2?";
+  var PAIRING_FOLDER = "pairing";
+  var VIEWER_SEALED_NAME = "keystore.sealed.viewer";
+  function hex(b) {
+    return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  }
+  function b64(b) {
+    let s = "";
+    for (const x of b)
+      s += String.fromCharCode(x);
+    return btoa(s);
+  }
+  function unb64(s) {
+    return Uint8Array.from(atob(String(s)), (c) => c.charCodeAt(0));
+  }
+  function b64u(b) {
+    return b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function concat(...parts) {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) {
+      out.set(p, o);
+      o += p.length;
+    }
+    return out;
+  }
+  function be64(v) {
+    const out = new Uint8Array(8);
+    let x = BigInt(v);
+    for (let i = 7; i >= 0; i--) {
+      out[i] = Number(x & 255n);
+      x >>= 8n;
+    }
+    return out;
+  }
+  function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
+    const rnd = (n) => cryptoImpl.getRandomValues(new Uint8Array(n));
+    const sess = {
+      vkPriv: vkPriv || rnd(32),
+      id: id || rnd(16),
+      s: s || rnd(16),
+      exp: exp != null ? exp : Math.floor(nowSec != null ? nowSec : Date.now() / 1e3) + ttlSec
+    };
+    sess.vk = x25519Public(sess.vkPriv);
+    sess.idHex = hex(sess.id);
+    sess.qr = `${QR_PREFIX}id=${sess.idHex}&vk=${b64u(sess.vk)}&s=${b64u(sess.s)}&exp=${sess.exp}`;
+    return sess;
+  }
+  function wipeSession(sess) {
+    if (!sess)
+      return;
+    for (const k of ["vkPriv", "s"])
+      if (sess[k])
+        sess[k].fill(0);
+    sess.qr = "";
+  }
+  function responsePath(root, sess) {
+    return `${root}/${PAIRING_FOLDER}/${sess.idHex}.resp.json`;
+  }
+  async function transcriptHash(sess, pk, subtle = globalThis.crypto.subtle) {
+    return new Uint8Array(await subtle.digest("SHA-256", concat(LABEL, sess.id, sess.vk, pk, be64(sess.exp))));
+  }
+  async function deriveKeys(shared, s, th, subtle = globalThis.crypto.subtle) {
+    const ikm = await subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+    const okm = new Uint8Array(await subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: s, info: concat(LABEL_KEYS, th) },
+      ikm,
+      512
+    ));
+    return { kEnc: okm.slice(0, 32), kSas: okm.slice(32, 64) };
+  }
+  async function sasOf(kSas, subtle = globalThis.crypto.subtle) {
+    const key = await subtle.importKey("raw", kSas, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const h = new Uint8Array(await subtle.sign("HMAC", key, LABEL_SAS));
+    const v = (h[0] << 24 >>> 0) + (h[1] << 16) + (h[2] << 8) + h[3];
+    const n = String(v % 1e6).padStart(6, "0");
+    return n.slice(0, 3) + " " + n.slice(3);
+  }
+  function passphraseOf(p) {
+    return b64u(p);
+  }
+  async function openResponse(sess, resp, subtle = globalThis.crypto.subtle) {
+    if (!resp || resp.v !== 2)
+      throw new Error("Pairing failed: the phone answered with an unsupported version. Update both apps and try again.");
+    let pk, nonce, ct;
+    try {
+      pk = unb64(resp.pk);
+      nonce = unb64(resp.nonce);
+      ct = unb64(resp.ct);
+    } catch (e) {
+      throw new Error("Pairing failed: malformed answer from the phone. Try again.");
+    }
+    if (pk.length !== 32 || nonce.length !== 12 || ct.length !== 32 + 16) {
+      throw new Error("Pairing failed: malformed answer from the phone. Try again.");
+    }
+    const th = await transcriptHash(sess, pk, subtle);
+    const { kEnc, kSas } = await deriveKeys(x25519(sess.vkPriv, pk), sess.s, th, subtle);
+    const aes = await subtle.importKey("raw", kEnc, "AES-GCM", false, ["decrypt"]);
+    let p;
+    try {
+      p = new Uint8Array(await subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: th, tagLength: 128 }, aes, ct));
+    } catch (e) {
+      throw new Error("Pairing failed: the answer does not match this QR code (tampered or from another session). Try again.");
+    }
+    kEnc.fill(0);
+    const sas = await sasOf(kSas, subtle);
+    kSas.fill(0);
+    return { p, sas, passphrase: passphraseOf(p) };
   }
 
   // src/main.js
@@ -70,19 +271,19 @@
     if (b)
       b.classList.toggle("on", followPosition);
   }
+  var DAV_ROOT = "HopMap";
+  var SEALED_NAME = VIEWER_SEALED_NAME;
   var traceLayer = null;
   var sealedSets = null;
   var sealedMeta = null;
-  var sealedPathUsed = null;
   var sealedCache = {};
-  var passphrase = null;
-  var sealedMtime = null;
+  var paired = null;
   var followPosition = true;
   var scanData = null;
   var activeStore = null;
   var davConnected = false;
-  var davRoot = "FindMe";
   var lastDavCreds = null;
+  var dirOf = (p) => p.slice(0, p.lastIndexOf("/"));
   async function refreshScan() {
     if (!davConnected) {
       scanData = { root: "(not connected)", tree: { name: "", path: ".", type: "dir", children: [] } };
@@ -90,35 +291,42 @@
       renderTree(scanData.tree);
       renderDeviceSelect();
       hideFolders();
-      setStatus("Pair this desktop with your phone (\u{1F517}) to connect to your Murena workspace and see the trace.", "");
+      updatePairHint();
+      if (!paired)
+        setStatus("Pair this desktop with your phone (\u{1F517}) to connect to your Murena workspace and see the trace.", "");
       return;
     }
-    const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(davRoot));
-    scanData = await r.json();
+    let j;
+    try {
+      const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(DAV_ROOT));
+      j = await r.json().catch(() => ({}));
+      if (r.status === 404)
+        j = { root: DAV_ROOT, tree: { name: DAV_ROOT, path: DAV_ROOT, type: "dir", children: [] } };
+      else if (!r.ok)
+        throw new Error(j.error || "HTTP " + r.status);
+    } catch (e) {
+      setStatus(`Cannot read your workspace (${e.message}). Retrying at the next refresh.`, "err");
+      return;
+    }
+    scanData = j;
     $("rootPath").textContent = scanData.root;
     renderTree(scanData.tree);
     renderDeviceSelect();
-    if (passphrase && appMode === "murena") {
-      const sealed = findFile(scanData.tree, "keystore.sealed");
-      if (sealed && sealed.mtime !== sealedMtime && !activeStore) {
-        try {
-          sealedSets = traceSets(await unsealKeystore(await fetchFile(sealed.path), passphrase));
-          sealedMtime = sealed.mtime;
-          sealedPathUsed = sealed.path;
-          drawTraceSets(sealedSets);
-          setStatus(`Unlocked \u2714 \u2014 trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (updated ${fmtTs(sealedMtime)})`, "ok");
-        } catch (e) {
-          setStatus("Unlock failed: " + e.message, "err");
-        }
-      }
-    }
-    if (activeStore && appMode === "murena")
+    updatePairHint();
+    if (appMode !== "murena" || !paired)
+      return;
+    if (!activeStore)
+      activeStore = paired.sealedPath ? dirOf(paired.sealedPath) : null;
+    if (activeStore)
       await showStore(activeStore);
   }
   function renderTree(node) {
     const el = $("tree");
     el.innerHTML = "";
     el.appendChild(treeNode(node, 0));
+  }
+  function isStore(node) {
+    return node.type === "dir" && (node.children || []).some((c) => c.name === SEALED_NAME || c.name === "pos.bin" || c.type === "dir" && c.name === "pos");
   }
   function treeNode(node, depth) {
     const ul = document.createElement("ul");
@@ -128,7 +336,7 @@
     if (node.type === "dir") {
       label.textContent = "\u{1F4C1} " + node.name;
       li.className = "dir";
-      if ((node.children || []).some((c) => c.name === "keystore.sealed" || c.name === "pos.bin" || c.type === "dir" && c.name === "pos")) {
+      if (isStore(node)) {
         label.title = "Click to show this device on the map";
         label.onclick = () => selectStore(node.path);
       }
@@ -139,12 +347,10 @@
       meta.className = "meta";
       meta.textContent = ` ${(node.size / 1024).toFixed(1)} KB \xB7 ${fmtTs(node.mtime)}`;
       label.appendChild(meta);
-      if (node.name === "keystore.sealed")
-        label.insertAdjacentHTML("beforeend", '<span class="badge sealed">sealed</span>');
+      if (node.name === SEALED_NAME)
+        label.insertAdjacentHTML("beforeend", '<span class="badge sealed">sealed for this desktop</span>');
       else if (/\.bin$/.test(node.name))
         label.insertAdjacentHTML("beforeend", '<span class="badge enc">MLS</span>');
-      if (typeof node.points === "number")
-        label.insertAdjacentHTML("beforeend", `<span class="badge">${node.points} pts</span>`);
     }
     li.appendChild(label);
     if (node.children && node.children.length) {
@@ -168,11 +374,18 @@
   }
   function collectStores(node, out = []) {
     if (node.type === "dir") {
-      if ((node.children || []).some((c) => c.name === "keystore.sealed" || c.name === "pos.bin" || c.type === "dir" && c.name === "pos"))
+      if (isStore(node))
         out.push(node.path);
       for (const c of node.children || [])
         collectStores(c, out);
     }
+    return out;
+  }
+  function collectSealed(node, out = []) {
+    if (node.type === "file" && node.name === SEALED_NAME)
+      out.push(node);
+    for (const c of node.children || [])
+      collectSealed(c, out);
     return out;
   }
   function renderDeviceSelect() {
@@ -190,7 +403,6 @@
     const sel = $("deviceSelect");
     if (sel && [...sel.options].some((o) => o.value === p))
       sel.value = p;
-    document.querySelectorAll(".tree .label.active").forEach((e) => e.classList.remove("active"));
     showStore(p);
   }
   async function fetchFile(p) {
@@ -199,38 +411,60 @@
       throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
   }
+  async function openSealed(file, passphrase = paired.passphrase) {
+    const hit = sealedCache[file.path];
+    if (hit && hit.mtime === file.mtime && hit.passphrase === passphrase) {
+      if (hit.error)
+        throw hit.error;
+      return hit;
+    }
+    try {
+      const env = await unsealKeystore(await fetchFile(file.path), passphrase);
+      const entry = { mtime: file.mtime, passphrase, env, sets: traceSets(env) };
+      sealedCache[file.path] = entry;
+      return entry;
+    } catch (e) {
+      if (!/HTTP/.test(e.message))
+        sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
+      throw e;
+    }
+  }
+  function snapshotText(env, file) {
+    const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
+    return `trace as of ${at}`;
+  }
   async function showStore(storePath) {
     if (!scanData)
       return;
     const storeNode = findNode(scanData.tree, storePath);
     if (!storeNode)
       return;
-    const localSealed = findFile(storeNode, "keystore.sealed");
-    if (passphrase && localSealed) {
-      let entry = sealedCache[storePath];
-      if (!entry || entry.mtime !== localSealed.mtime) {
-        try {
-          const env = await unsealKeystore(await fetchFile(localSealed.path), passphrase);
-          sealedMeta = env;
-          entry = { mtime: localSealed.mtime, sets: traceSets(env) };
-          sealedCache[storePath] = entry;
-        } catch (e) {
-          setStatus(`Unlock failed for ${storePath}: ${e.message}`, "err");
-          return;
-        }
-      }
-      sealedSets = entry.sets;
-      sealedPathUsed = localSealed.path;
+    const file = findFile(storeNode, SEALED_NAME);
+    if (!paired) {
+      setStatus("This desktop is not paired yet: pair it with your phone (\u{1F517}) to read the trace.", "err");
+      return;
+    }
+    if (!file) {
+      setStatus(`No trace sealed for this desktop in ${storePath}. On that phone: HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D.`, "err");
+      return;
+    }
+    let entry;
+    try {
+      entry = await openSealed(file);
+    } catch (e) {
+      const other = paired.sealedPath && dirOf(paired.sealedPath) !== storePath;
+      setStatus(other ? `${storePath} is another device, not paired with this desktop.` : `Cannot open the trace of ${storePath}: ${e.message}`, "err");
+      return;
+    }
+    if (activeStore !== storePath || appMode !== "murena")
+      return;
+    const changed = sealedSets !== entry.sets;
+    sealedMeta = entry.env;
+    sealedSets = entry.sets;
+    if (changed || !traceLayer)
       drawTraceSets(sealedSets);
-      setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) from ${localSealed.path} \u2014 device ${storePath}`, "ok");
-      return;
-    }
-    if (!sealedSets) {
-      setStatus("Folder " + storePath + ": MLS-encrypted blobs \u2014 sign in with your Murena password to read the trace.", "err");
-      return;
-    }
-    drawTraceSets(sealedSets);
-    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) from the sealed trace \u2014 folder ${storePath}`, "ok");
+    setDevTitle("\u{1F534} " + deviceTitle(storePath));
+    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
   }
   function findNode(node, p) {
     if (node.path === p)
@@ -380,7 +614,7 @@
     $("replayTime").textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : "";
   }
   function apiFetch(url, opts = {}) {
-    return fetch(url, { ...opts, headers: { "X-FindMe-Client": "1", ...opts.headers || {} } });
+    return fetch(url, { ...opts, headers: { "X-HopMap-Client": "1", ...opts.headers || {} } });
   }
   function fmtTs(ts) {
     const d = new Date(ts);
@@ -393,7 +627,13 @@
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function toPtsLocal(features) {
-    return (features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => ({ f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts: f.properties?.timestamp || "", dts: f.properties?.replaced_timestamp || f.properties?.timestamp || "", t: Date.parse(f.properties?.timestamp || "") || 0 })).sort((a, b) => a.ts.localeCompare(b.ts));
+    return (features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => {
+      const raw = f.properties?.timestamp;
+      const t = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
+      const ts = typeof raw === "number" ? new Date(raw).toISOString() : String(raw || "");
+      const dts = f.properties?.replaced_timestamp || ts;
+      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t };
+    }).sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
   }
   var selCircle = null;
   function setSelCircle(p) {
@@ -696,10 +936,10 @@ ${rBlocks.join(",\n")}
     const blob = new Blob([JSON.stringify(fc, null, 2)], { type: "application/geo+json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "findme-trace-decrypted.geojson";
+    a.download = "hopmap-trace-decrypted.geojson";
     a.click();
     URL.revokeObjectURL(a.href);
-    setStatus(`Downloaded findme-trace-decrypted.geojson \u2014 ${feats.length} filtered + ${rawOnly.length} raw-only point(s), decrypted locally`, "ok");
+    setStatus(`Downloaded hopmap-trace-decrypted.geojson \u2014 ${feats.length} filtered + ${rawOnly.length} raw-only point(s), decrypted locally`, "ok");
   }
   document.addEventListener("keydown", (e) => {
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT" || e.target.isContentEditable))
@@ -751,7 +991,6 @@ ${rBlocks.join(",\n")}
       map.fitBounds(L.polyline(latlngs).getBounds().pad(0.2));
     }
   }
-  var lastRawFeatures = [];
   function drawTraceSets(sets) {
     clearTrace();
     showFolders();
@@ -761,7 +1000,6 @@ ${rBlocks.join(",\n")}
     computeRejectedCauses();
     buildRawNav();
     stepPts = currentStepPts();
-    lastRawFeatures = sets.raw || [];
     renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
     analyzePhases();
     const filteredPts = filteredPtsArr;
@@ -812,42 +1050,6 @@ ${rBlocks.join(",\n")}
     if (navPts.length)
       stepTo(navPts.length - 1);
   }
-  async function unlock(passArg) {
-    const pass = passArg || $("passphrase") && $("passphrase").value;
-    if (!pass)
-      return;
-    if ($("unlockBtn"))
-      $("unlockBtn").disabled = true;
-    try {
-      const sealed = findFile(scanData.tree, "keystore.sealed");
-      if (!sealed)
-        throw new Error("keystore.sealed not found in " + scanData.root + " \u2014 export it from the Android app (Settings)");
-      const bytes = await fetchFile(sealed.path);
-      const env = await unsealKeystore(bytes, pass);
-      sealedMeta = env;
-      sealedSets = traceSets(env);
-      passphrase = pass;
-      sealedMtime = sealed.mtime;
-      sealedPathUsed = sealed.path;
-      setStatus(`Unlocked \u2714 \u2014 trace ${sealedSets.filtered.length} pt(s), raw ${sealedSets.raw.length} pt(s) (${sealed.path})`, "ok");
-      drawTraceSets(sealedSets);
-      if (window.electronSecret) {
-        try {
-          await window.electronSecret.set(pass);
-          if ($("forgetSecretBtn"))
-            $("forgetSecretBtn").hidden = false;
-          if ($("secretHint"))
-            $("secretHint").hidden = false;
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-      setStatus("Unlock failed: " + e.message, "err");
-    } finally {
-      if ($("unlockBtn"))
-        $("unlockBtn").disabled = false;
-    }
-  }
   function findFile(node, name) {
     if (node.type === "file" && node.name === name)
       return node;
@@ -859,13 +1061,16 @@ ${rBlocks.join(",\n")}
     return null;
   }
   async function importGeojsonText(name, j) {
-    const features = j.type === "FeatureCollection" ? j.features : j.type === "Feature" ? [j] : [];
+    const features = j && j.type === "FeatureCollection" && Array.isArray(j.features) ? j.features : j && j.type === "Feature" ? [j] : [];
     drawFeatures(features);
-    setStatus(`${features.length} point(s) imported from ${name}`, "ok");
+    setStatus(`${features.length} point(s) imported from ${name}`, features.length ? "ok" : "err");
+  }
+  function isAppBackup(j) {
+    return !!(j && (j.app?.name === "HopMap" || j.app?.name === "FindMe") && j.exportedAt);
   }
   async function importBackupText(name, j) {
-    if (!j || j.app?.name !== "FindMe" || !j.exportedAt) {
-      setStatus("Backup import failed: not a FindMe backup (missing app.name/exportedAt)", "err");
+    if (!isAppBackup(j)) {
+      setStatus("Backup import failed: not a HopMap (or FindMe) backup (missing app.name/exportedAt)", "err");
       return;
     }
     const events = j.events || [];
@@ -905,7 +1110,10 @@ ${rBlocks.join(",\n")}
       setStatus("Backup import failed: not valid JSON (" + e.message + ")", "err");
       return;
     }
-    await importBackupText(file.name, j);
+    if (isAppBackup(j))
+      await importBackupText(file.name, j);
+    else
+      await importGeojsonText(file.name, j);
   }
   async function renderImportHistory() {
     const host = $("importHistory"), sec = $("historySection");
@@ -933,7 +1141,7 @@ ${rBlocks.join(",\n")}
       setStatus("Import failed: not valid JSON (" + e.message + ")", "err");
       return;
     }
-    if (j && j.app?.name === "FindMe" && j.exportedAt)
+    if (isAppBackup(j))
       await importBackupText(r.name, j);
     else
       await importGeojsonText(r.name, j);
@@ -1474,7 +1682,7 @@ ${rBlocks.join(",\n")}
     rv.innerHTML = `
     <h2>\u{1F4CB} Backup analysis \u2014 ${escHtml(name)}</h2>
     <div class="card"><h3>Device &amp; app</h3><div class="kv">
-      ${kv("App", `${a.app?.name || "FindMe"} ${a.app?.version || "?"} (build ${a.app?.versionCode ?? "?"})`)}
+      ${kv("App", `${a.app?.name || "HopMap"} ${a.app?.version || "?"} (build ${a.app?.versionCode ?? "?"})`)}
       ${kv("Exported at", a.exportedAt)}
       ${kv("Phone", `${a.device.manufacturer || "?"} ${a.device.model || "?"} \u2014 Android ${a.device.android || "?"} (API ${a.device.sdkInt ?? "?"})`)}
       ${kv("Performance", `${a.device.totalRamMb ?? "?"} MB RAM \xB7 ${a.device.cores ?? "?"} cores \xB7 ${a.sensorCount} sensors \xB7 accelerometer ${a.hasAccel ? "yes" : "NO"}`)}
@@ -1498,7 +1706,7 @@ ${rBlocks.join(",\n")}
       ${kv("Refresh intervals", `vehicle ${a.settings.intervalVehicle} \xB7 walking ${a.settings.intervalWalking} \xB7 stopped ${a.settings.intervalStopped}`)}
       ${kv("Recording active", a.settings.recordingActive)}
     </div></div>
-    <div class="card implications"><h3>\u2192 What this means for FindMe results</h3><ul>
+    <div class="card implications"><h3>\u2192 What this means for HopMap results</h3><ul>
       ${implications.length ? implications.map((s) => `<li>${escHtml(s)}</li>`).join("") : "<li>Nothing abnormal detected.</li>"}
     </ul></div>`;
     showView("analysis");
@@ -1559,7 +1767,7 @@ ${rBlocks.join(",\n")}
     };
     host.innerHTML = `
     <h2>\u2696\uFE0F Compare: ${escHtml(refName)} (reference) vs ${escHtml(cmpName)}</h2>
-    <p class="hint">Cells highlighted in yellow differ between the two phones \u2014 these are the likely causes of different FindMe behavior.</p>
+    <p class="hint">Cells highlighted in yellow differ between the two phones \u2014 these are the likely causes of different HopMap behavior.</p>
     <table class="cmp">
       <tr><th>Metric</th><th>Reference (${escHtml(refName)})</th><th>Compared (${escHtml(cmpName)})</th></tr>
       ${row("App version", r.app?.version, c.app?.version)}
@@ -1583,13 +1791,12 @@ ${rBlocks.join(",\n")}
     </table>`;
   }
   function setStatus(msg, cls) {
-    const s = $("unlockStatus") || $("davStatus");
+    const s = $("davStatus");
     if (!s)
       return;
     s.textContent = msg;
     s.className = "status " + (cls || "");
   }
-  $("unlockBtn") && ($("unlockBtn").onclick = () => unlock());
   $("refreshBtn").onclick = refreshScan;
   $("backupFile").onchange = (e) => {
     const f = e.target.files[0];
@@ -1639,20 +1846,20 @@ ${rBlocks.join(",\n")}
     if (e.target.value)
       selectStore(e.target.value);
   };
-  async function doDavConnect(creds) {
+  async function doDavConnect(creds, { persist = true } = {}) {
     const st = $("davStatus");
-    const modalSt = $("pairModalStatus");
     const say = (msg) => {
       if (st)
         st.textContent = msg;
+      const modalSt = $("pairModalStatus");
       if (modalSt)
         modalSt.textContent = msg;
     };
     say("Connecting\u2026");
     try {
-      const server = creds && creds.server || $("davServer") && $("davServer").value.trim() || "https://murena.io";
-      const login = creds && creds.login || $("davEmail") && $("davEmail").value.trim();
-      const password = creds && creds.password || $("davPassword") && $("davPassword").value;
+      const server = (creds.server || "https://murena.io").trim();
+      const login = (creds.login || "").trim();
+      const password = creds.password || "";
       if (!login || !password)
         throw new Error("e-mail and app password required");
       const r = await apiFetch("/api/webdav/login", {
@@ -1660,33 +1867,32 @@ ${rBlocks.join(",\n")}
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ server, login, password })
       });
-      const j = await r.json();
+      const j = await r.json().catch(() => ({}));
       if (!r.ok)
-        throw new Error(j.error || "HTTP " + r.status);
+        throw new Error(friendlyDavError(r.status, j.error));
       davConnected = true;
-      davRoot = (creds && creds.root || $("davRoot") && $("davRoot").value.trim() || "FindMe").replace(/^\/+|\/+$/g, "");
-      if ($("davPassword"))
-        $("davPassword").value = "";
+      lastDavCreds = { server, login, password };
       $("davDisconnectBtn").hidden = false;
-      setDevTitle("\u{1F310} " + login + " \u2014 " + davRoot);
-      say("Connected \u2714 \u2014 " + j.base);
-      lastDavCreds = { server, login, password, root: davRoot };
-      const credJson = JSON.stringify(lastDavCreds);
-      if (window.electronWebdav)
-        window.electronWebdav.set(credJson).catch(() => {
+      say("Connected \u2714 \u2014 " + login);
+      if (persist && window.electronWebdav)
+        await window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
         });
-      else {
-        try {
-          sessionStorage.setItem("findme.dav", credJson);
-        } catch (e) {
-        }
-      }
+      updateForgetBtn();
       await refreshScan();
+      if (paired)
+        showFolders();
       return true;
     } catch (e) {
       say("Connection failed: " + e.message);
       return false;
     }
+  }
+  function friendlyDavError(status, err) {
+    if (status === 401)
+      return "Murena refused the e-mail / app password (wrong, or the app password was revoked). Create a new app password in Murena \u2192 Settings \u2192 Security.";
+    if (status === 502)
+      return "Murena could not be reached (" + (err || "network error") + "). Check your connection and retry.";
+    return err || "HTTP " + status;
   }
   function showFolders() {
     const f = $("foldersSection");
@@ -1698,31 +1904,30 @@ ${rBlocks.join(",\n")}
     if (f)
       f.hidden = true;
   }
-  var pairing = null;
-  var b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
-  var unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-  var utf8 = (s) => new TextEncoder().encode(s);
-  async function davFileText(p) {
-    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p));
-    if (!r.ok)
-      throw new Error(p + " \u2192 HTTP " + r.status);
-    return r.text();
+  function updatePairHint() {
+    const h = $("pairHint");
+    if (h)
+      h.hidden = !!paired;
+    const b = $("pairBtn");
+    if (b)
+      b.textContent = paired ? "\u{1F517} Pair again (or another phone)" : "\u{1F517} Pair this desktop with my phone";
   }
-  async function davPutFile(p, text) {
-    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "PUT", body: text });
-    if (!r.ok)
-      throw new Error("PUT " + p + " \u2192 HTTP " + r.status);
+  function updateForgetBtn() {
+    const b = $("forgetSecretBtn");
+    if (b)
+      b.hidden = !(window.electronSecret && (paired || lastDavCreds));
   }
   async function davDeleteFile(p) {
     const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "DELETE" });
-    if (!r.ok)
+    if (!r.ok && r.status !== 404)
       throw new Error("DELETE " + p + " \u2192 HTTP " + r.status);
   }
-  async function pairingFingerprint(pubB64) {
-    const digest = await crypto.subtle.digest("SHA-256", unb64(pubB64));
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").replace(/(.{4})/g, "$1 ").trim();
-  }
+  var PAIR_TTL_SEC = 540;
+  var PAIR_POLL_MS = 3e3;
+  var SEAL_WAIT_MS = 10 * 60 * 1e3;
+  var pairing = null;
   function openPairModal() {
+    lastFocus = document.activeElement;
     $("pairModal").hidden = false;
     $("pairModalClose").hidden = true;
     $("pairModalCancel").hidden = false;
@@ -1731,58 +1936,67 @@ ${rBlocks.join(",\n")}
       startPairSession();
     else
       renderConnectStep();
+    focusModal();
   }
   async function closePairModal(cancelled) {
-    if (pairing) {
-      if (pairing.pollTimer)
-        clearInterval(pairing.pollTimer);
-      await cancelPairing(true);
-    }
+    stopPairing();
     $("pairModal").hidden = true;
-    if (cancelled) {
-      if (!sealedSets)
-        hideFolders();
+    if (lastFocus && lastFocus.focus)
+      lastFocus.focus();
+    if (cancelled && !paired) {
+      hideFolders();
       try {
         await apiFetch("/api/webdav/logout");
       } catch (e) {
       }
       davConnected = false;
+      lastDavCreds = null;
+      if (window.electronWebdav)
+        window.electronWebdav.clear().catch(() => {
+        });
       $("davDisconnectBtn").hidden = true;
       $("davStatus").textContent = "Disconnected.";
+      updateForgetBtn();
     }
   }
-  function renderConnectStep() {
+  function renderConnectStep(prefill = {}) {
     $("pairModalBody").innerHTML = `
-    <p class="pair-step-title">1/ Connect to your Murena account</p>
+    <p class="pair-step-title">Step 1 of 4 \u2014 Connect to your Murena account</p>
     <p class="hint">Murena e-mail + <b>app password</b> (Murena \u2192 Settings \u2192 Security). Used only to
-    reach your own workspace over TLS; stored in the OS keychain on this desktop.</p>
-    <input type="text" id="davEmail" placeholder="Murena e-mail" autocomplete="off">
-    <input type="password" id="davPassword" placeholder="WebDAV app password" autocomplete="off">
-    <details><summary class="hint">Advanced (server, root folder)</summary>
-      <input type="text" id="davServer" placeholder="https://murena.io" autocomplete="off">
-      <input type="text" id="davRoot" placeholder="Remote root folder (default: FindMe)" autocomplete="off">
+    reach your own workspace over TLS${window.electronWebdav ? "; kept in this computer\u2019s keychain" : "; kept in memory only"}.</p>
+    <input type="text" id="davEmail" placeholder="Murena e-mail" autocomplete="username" aria-label="Murena e-mail">
+    <input type="password" id="davPassword" placeholder="App password" autocomplete="off" aria-label="Murena app password">
+    <details><summary class="hint">Advanced: another Nextcloud server</summary>
+      <input type="text" id="davServer" placeholder="https://murena.io" autocomplete="off" aria-label="Server URL">
     </details>
     <p><button id="pairConnectBtn" class="primary">Connect</button></p>
-    <span id="pairModalStatus" class="status"></span>`;
-    $("pairConnectBtn").onclick = async () => {
+    <span id="pairModalStatus" class="status" role="status"></span>`;
+    $("davEmail").value = prefill.login || "";
+    $("davServer").value = prefill.server && prefill.server !== "https://murena.io" ? prefill.server : "";
+    if (prefill.error)
+      $("pairModalStatus").textContent = prefill.error;
+    const go = async () => {
       const creds = {
-        login: ($("davEmail") && $("davEmail").value || "").trim(),
-        password: $("davPassword") && $("davPassword").value || "",
-        server: $("davServer") && $("davServer").value.trim() || "",
-        root: $("davRoot") && $("davRoot").value.trim() || ""
+        login: $("davEmail").value.trim(),
+        password: $("davPassword").value,
+        server: $("davServer").value.trim()
       };
       $("pairConnectBtn").disabled = true;
       renderCheckStep();
       const ok = await doDavConnect(creds);
+      if ($("pairModal").hidden)
+        return;
       if (ok)
         startPairSession();
-      else {
-        renderConnectStep();
-        const s = $("pairModalStatus");
-        if (s)
-          s.textContent = $("davStatus").textContent;
-      }
+      else
+        renderConnectStep({ login: creds.login, server: creds.server, error: $("davStatus").textContent });
     };
+    $("pairConnectBtn").onclick = go;
+    $("davPassword").addEventListener("keydown", (e) => {
+      if (e.key === "Enter")
+        go();
+    });
+    (prefill.login ? $("davPassword") : $("davEmail")).focus();
   }
   function setModalBusy(busy) {
     document.querySelectorAll("#pairModal .modal-actions button").forEach((b) => {
@@ -1792,53 +2006,69 @@ ${rBlocks.join(",\n")}
   }
   function renderCheckStep() {
     setModalBusy(true);
-    $("pairModalBody").innerHTML = `<p class="pair-step-title">2/ Checking the connection\u2026</p>
-     <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace\u2026</span></p>`;
+    $("pairModalBody").innerHTML = `<p class="pair-step-title">Step 2 of 4 \u2014 Checking the connection\u2026</p>
+     <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace\u2026</span></p>
+     <span id="pairModalStatus" class="status" role="status"></span>`;
   }
   function startPairSession() {
-    if (pairing && pairing.pollTimer)
-      clearInterval(pairing.pollTimer);
-    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const code = String(1e5 + crypto.getRandomValues(new Uint32Array(1))[0] % 9e5);
-    pairing = { id, code, passphrase: null, path: `${davRoot}/pairing/${id}.json`, phase: "wait-key", published: false, done: false, tries: 0, pollTimer: null };
-    if (scanData) {
-      const stale = findFile(scanData.tree, "keystore.sealed.viewer");
-      if (stale)
-        davDeleteFile(stale.path).catch(() => {
-        });
-    }
-    renderQrStep();
+    stopPairing();
+    const sess = newSession({ ttlSec: PAIR_TTL_SEC });
+    pairing = { sess, respPath: responsePath(DAV_ROOT, sess), phase: "wait-resp", timer: null, busy: false, tried: /* @__PURE__ */ new Map() };
+    renderQrStep(pairing);
+    pairing.timer = setInterval(pollPairing, PAIR_POLL_MS);
   }
-  function renderQrStep() {
+  function stopPairing() {
+    const pr = pairing;
+    if (!pr)
+      return;
+    pairing = null;
+    clearInterval(pr.timer);
+    wipeSession(pr.sess);
+    pr.passphrase = null;
+    if (davConnected)
+      davDeleteFile(pr.respPath).catch(() => {
+      });
+  }
+  function renderQrStep(pr) {
     setModalBusy(false);
     $("pairModalBody").innerHTML = `
-    <p class="pair-step-title">3/ Scan this QR code with the FindMe app</p>
-    <p class="hint">On your phone: <b>FindMe \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D</b> \u2192 scan the code.
-    If the app is not connected to Murena yet, it will guide you to connect or create an account.</p>
-    <div id="pairQr" style="text-align:center"></div>
-    <p style="text-align:center"><button id="pairShowCode" class="mini">use the 6-digit code instead</button></p>
-    <p class="pair-code" id="pairCode" hidden></p>
-    <input type="text" id="phonePubInput" placeholder="Phone pairing key \u2014 only if the app shows one" autocomplete="off">
-    <p class="hint" id="phoneFingerprint"></p>
+    <p class="pair-step-title">Step 3 of 4 \u2014 Scan this QR code with your phone</p>
+    <p class="hint">On your phone: <b>HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D \u2192 Scan</b>.
+    Use the scanner inside HopMap (not the camera app). The phone must be signed in to the same
+    Murena account.</p>
+    <div id="pairQr" class="pair-qr" role="img" aria-label="Pairing QR code"></div>
+    <p class="hint center" id="pairExpiry"></p>
     <p><span class="spinner"></span><span class="pair-wait-text">Waiting for your phone\u2026</span></p>
-    <span id="pairModalStatus" class="status"></span>`;
+    <span id="pairModalStatus" class="status" role="status"></span>`;
     if (typeof qrcode === "function") {
       const qr = qrcode(0, "M");
-      qr.addData("findme-pair://" + pairing.id + "?code=" + pairing.code);
+      qr.addData(pr.sess.qr);
       qr.make();
       $("pairQr").innerHTML = qr.createImgTag(4, 8);
     }
-    $("pairShowCode").onclick = () => {
-      $("pairCode").hidden = false;
-      $("pairCode").textContent = pairing.code;
-      $("pairShowCode").hidden = true;
-    };
-    pairing.pollTimer = setInterval(pollPairing, 3e3);
+    updateQrCountdown(pr);
   }
-  function setWaitText(html) {
-    const el = document.querySelector("#pairModalBody .pair-wait-text");
-    if (el)
-      el.innerHTML = html;
+  function updateQrCountdown(pr) {
+    const el = $("pairExpiry");
+    if (!el || pr.phase !== "wait-resp")
+      return;
+    const left = Math.max(0, pr.sess.exp - Math.floor(Date.now() / 1e3));
+    el.textContent = `This code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  }
+  function renderSasStep(pr) {
+    $("pairModalBody").innerHTML = `
+    <p class="pair-step-title">Step 4 of 4 \u2014 Compare the codes</p>
+    <p>Check that your phone shows the same code:</p>
+    <p class="pair-code" id="pairSas">${escHtml(pr.sas)}</p>
+    <p class="hint">Same code \u2192 tap <b>Matches</b> on the phone.<br>
+    Different code \u2192 tap <b>Doesn\u2019t match</b> on the phone, then <b>Codes differ</b> here: another
+    phone may have scanned your QR code. Nothing is shared until you confirm on the phone.</p>
+    <p class="center"><button id="pairSasMismatch" class="mini">\u2716 Codes differ</button></p>
+    <p><span class="spinner"></span><span class="pair-wait-text">Waiting for your phone to publish the trace for this desktop\u2026</span></p>
+    <span id="pairModalStatus" class="status" role="status"></span>`;
+    $("pairSasMismatch").onclick = () => renderFailedStep(
+      "Pairing stopped: the codes did not match. Nothing was shared with this desktop. Start again and make sure your own phone scans the QR code."
+    );
   }
   function renderDoneStep() {
     setModalBusy(false);
@@ -1846,179 +2076,197 @@ ${rBlocks.join(",\n")}
     $("pairModalClose").hidden = false;
     $("pairModalClose").disabled = false;
     showFolders();
-    if (window.electronWebdav && lastDavCreds) {
-      window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
-      });
-    }
-    $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2714 Paired!</p>
-     <p class="pair-wait-text">Your phone handed a fresh key to this desktop \u2014 the trace is now unlocked
-     here (key stored in the OS keychain). Compare the fingerprint shown by the app with the one shown
-     during pairing.</p>`;
+    const keep = window.electronSecret ? "The key is kept in this computer\u2019s keychain, so the trace opens again after a restart." : "Web version: the key is kept in memory only. Reloading the page means pairing again (the desktop app keeps it in the OS keychain).";
+    $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2714 Paired</p>
+     <p class="pair-wait-text">Your phone sealed its trace for this desktop. The phone refreshes this copy
+     regularly (HopMap \u2192 Settings \u2192 viewer re-seal interval). ${keep}</p>`;
+    $("pairModalClose").focus();
   }
   function renderFailedStep(msg) {
-    if (pairing)
-      cancelPairing(true);
-    hideFolders();
+    stopPairing();
+    if (!paired)
+      hideFolders();
     setModalBusy(false);
     $("pairModalCancel").hidden = true;
     $("pairModalClose").hidden = false;
     $("pairModalClose").disabled = false;
     $("pairModalBody").innerHTML = `<p class="pair-step-title">\u2716 Pairing failed</p>
      <p class="pair-wait-text">${escHtml(msg)}</p>
-     <p><button id="pairRetryBtn">Retry</button></p>`;
+     <p><button id="pairRetryBtn">Try again</button></p>`;
     $("pairRetryBtn").onclick = () => {
+      $("pairModalCancel").hidden = false;
+      $("pairModalClose").hidden = true;
       if (davConnected)
         startPairSession();
       else
-        renderConnectStep();
+        renderConnectStep(lastDavCreds || {});
     };
-  }
-  async function cancelPairing(silent) {
-    if (!pairing)
-      return;
-    clearInterval(pairing.pollTimer);
-    if (pairing.published) {
-      try {
-        await davDeleteFile(pairing.path);
-      } catch (e) {
-      }
-    }
-    pairing = null;
+    $("pairRetryBtn").focus();
   }
   async function pollPairing() {
-    if (!pairing || pairing.done)
+    const pr = pairing;
+    if (!pr || pr.busy)
       return;
-    pairing.tries++;
+    pr.busy = true;
     try {
-      if (pairing.phase === "wait-key") {
-        let phonePub = ($("phonePubInput") && $("phonePubInput").value || "").trim();
-        if (!phonePub) {
-          try {
-            const j = JSON.parse(await davFileText(`${davRoot}/pairing/phone-pub.json`));
-            phonePub = (j.pub || "").trim();
-          } catch (e) {
-            return;
-          }
-        }
-        await publishPairingFile(phonePub);
-        return;
-      }
-      if (pairing.tries > 200) {
-        clearInterval(pairing.pollTimer);
-        renderFailedStep("The phone did not complete the pairing after 10 minutes.");
-        return;
-      }
-      if (!pairing.viewerSealedPath) {
-        const viewerSealed = scanData && findFile(scanData.tree, "keystore.sealed.viewer");
-        if (viewerSealed)
-          pairing.viewerSealedPath = viewerSealed.path;
-        else {
-          const pos = scanData && findFile(scanData.tree, "pos.bin");
-          if (pos)
-            pairing.viewerSealedPath = pos.path.slice(0, -"pos.bin".length) + "keystore.sealed.viewer";
-          else
-            return;
-        }
-      }
-      const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pairing.viewerSealedPath));
-      if (r.status === 404)
-        return;
-      if (!r.ok)
-        return;
-      pairing.done = true;
-      clearInterval(pairing.pollTimer);
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const env = await unsealKeystore(bytes, pairing.passphrase);
-      sealedMeta = env;
-      sealedSets = traceSets(env);
-      passphrase = pairing.passphrase;
-      sealedPathUsed = pairing.viewerSealedPath;
-      drawTraceSets(sealedSets);
-      if (window.electronSecret) {
-        try {
-          await window.electronSecret.set(pairing.passphrase);
-          if ($("forgetSecretBtn"))
-            $("forgetSecretBtn").hidden = false;
-        } catch (e) {
-        }
-      }
-      try {
-        await davDeleteFile(pairing.path);
-      } catch (e) {
-      }
-      renderDoneStep();
-      setStatus("Paired with the FindMe app \u2714 \u2014 trace unlocked", "ok");
+      if (pr.phase === "wait-resp")
+        await pollResponse(pr);
+      else
+        await pollSealed(pr);
     } catch (e) {
-      if (/HTTP/.test(e.message))
-        return;
-      clearInterval(pairing.pollTimer);
-      renderFailedStep(e.message);
+      if (pairing === pr)
+        renderFailedStep(e.message);
+    } finally {
+      pr.busy = false;
     }
   }
-  async function publishPairingFile(phonePub) {
-    const fp = $("phoneFingerprint");
-    if (fp)
-      fp.textContent = "Phone fingerprint: " + await pairingFingerprint(phonePub) + " \u2014 compare with the app";
-    const passphrase2 = b64(crypto.getRandomValues(new Uint8Array(32)));
-    const kp = X25519.generateKeyPair();
-    const shared = X25519.sharedKey(kp.privateKey, unb64(phonePub));
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const iter = 6e5;
-    const keyMat = await crypto.subtle.importKey("raw", new Uint8Array([...shared, ...utf8(pairing.code)]), "PBKDF2", false, ["deriveKey"]);
-    const aesKey = await crypto.subtle.deriveKey(
-      { name: "PBKDF2", hash: "SHA-256", salt, iterations: iter },
-      keyMat,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt"]
-    );
-    const payload = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, utf8(passphrase2));
-    const file = {
-      v: 1,
-      id: pairing.id,
-      createdAt: Date.now(),
-      ttlSec: 600,
-      iter,
-      viewerPub: b64(kp.publicKey),
-      salt: b64(salt),
-      nonce: b64(nonce),
-      payload: b64(payload)
-    };
-    await davPutFile(pairing.path, JSON.stringify(file));
-    pairing.passphrase = passphrase2;
-    pairing.published = true;
-    pairing.phase = "wait-seal";
-    pairing.tries = 0;
-    setWaitText("Pairing request sent \u2014 waiting for the phone to confirm (enter the 6-digit code there if it asks)\u2026");
+  async function pollResponse(pr) {
+    updateQrCountdown(pr);
+    if (Date.now() / 1e3 > pr.sess.exp) {
+      throw new Error("The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
+    }
+    let r;
+    try {
+      r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pr.respPath));
+    } catch (e) {
+      return;
+    }
+    if (pairing !== pr || !r.ok)
+      return;
+    const text = await r.text();
+    let resp;
+    try {
+      resp = JSON.parse(text);
+    } catch (e) {
+      throw new Error("Pairing failed: unreadable answer from the phone. Try again.");
+    }
+    const opened = await openResponse(pr.sess, resp);
+    if (pairing !== pr) {
+      opened.p.fill(0);
+      return;
+    }
+    opened.p.fill(0);
+    wipeSession(pr.sess);
+    pr.passphrase = opened.passphrase;
+    pr.sas = opened.sas;
+    pr.phase = "wait-seal";
+    pr.sealDeadline = Date.now() + SEAL_WAIT_MS;
+    davDeleteFile(pr.respPath).catch(() => {
+    });
+    renderSasStep(pr);
   }
-  $("pairBtn").onclick = openPairModal;
-  $("pairModalCancel").onclick = () => closePairModal(true);
-  $("pairModalClose").onclick = () => closePairModal(false);
+  async function pollSealed(pr) {
+    if (Date.now() > pr.sealDeadline) {
+      throw new Error("The phone did not publish the trace for this desktop within 10 minutes. On the phone, tap \u201CMatches\u201D when both codes are equal, and check that it is online. Then try again.");
+    }
+    let tree;
+    try {
+      const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(DAV_ROOT + "/solo"));
+      if (!r.ok)
+        return;
+      tree = (await r.json()).tree;
+    } catch (e) {
+      return;
+    }
+    for (const f of collectSealed(tree)) {
+      if (pairing !== pr)
+        return;
+      if (pr.tried.get(f.path) === f.mtime)
+        continue;
+      pr.tried.set(f.path, f.mtime);
+      try {
+        await openSealed(f, pr.passphrase);
+      } catch (e) {
+        if (/HTTP/.test(e.message))
+          pr.tried.delete(f.path);
+        continue;
+      }
+      if (pairing !== pr)
+        return;
+      await completePairing(pr, f);
+      return;
+    }
+  }
+  async function completePairing(pr, file) {
+    paired = { passphrase: pr.passphrase, sealedPath: file.path };
+    clearInterval(pr.timer);
+    pairing = null;
+    pr.passphrase = null;
+    if (window.electronSecret) {
+      try {
+        await window.electronSecret.set(JSON.stringify({ v: 2, ...paired }));
+      } catch (e) {
+      }
+    }
+    updateForgetBtn();
+    sealedSets = null;
+    activeStore = dirOf(file.path);
+    if (appMode === "murena")
+      await refreshScan();
+    renderDoneStep();
+  }
+  function parseSavedPairing(value) {
+    try {
+      const j = JSON.parse(value);
+      if (j && j.v === 2 && typeof j.passphrase === "string" && typeof j.sealedPath === "string") {
+        return { passphrase: j.passphrase, sealedPath: j.sealedPath };
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+  var lastFocus = null;
+  function focusModal() {
+    const f = $("pairModal").querySelector("input, button:not([hidden]):not([disabled])");
+    if (f)
+      f.focus();
+  }
   function dismissPairModal() {
     if ($("pairModal").hidden)
       return;
-    if ($("pairModalClose").hidden)
-      closePairModal(true);
-    else
-      closePairModal(false);
+    closePairModal($("pairModalClose").hidden);
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape")
+    if ($("pairModal").hidden)
+      return;
+    if (e.key === "Escape") {
       dismissPairModal();
+      return;
+    }
+    if (e.key !== "Tab")
+      return;
+    const items = [...$("pairModal").querySelectorAll("button, input, summary, select")].filter((x) => !x.disabled && x.offsetParent !== null);
+    if (!items.length)
+      return;
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   });
   $("pairModal").addEventListener("click", (e) => {
     if (e.target === e.currentTarget)
       dismissPairModal();
   });
+  $("pairBtn").onclick = openPairModal;
+  $("pairModalCancel").onclick = () => closePairModal(true);
+  $("pairModalClose").onclick = () => closePairModal(false);
   $("davDisconnectBtn").onclick = async () => {
-    await cancelPairing(true);
-    await apiFetch("/api/webdav/logout");
+    stopPairing();
+    await apiFetch("/api/webdav/logout").catch(() => {
+    });
     davConnected = false;
     lastDavCreds = null;
+    if (window.electronWebdav)
+      await window.electronWebdav.clear().catch(() => {
+      });
     $("davDisconnectBtn").hidden = true;
     setDevTitle("\u{1F534} murena live");
     $("davStatus").textContent = "Disconnected.";
+    updateForgetBtn();
     hideFolders();
     await refreshScan();
   };
@@ -2033,51 +2281,57 @@ ${rBlocks.join(",\n")}
   $("rightCollapse").onclick = () => toggleDock("right-collapsed");
   $("rightTab").onclick = () => toggleDock("right-collapsed");
   async function boot() {
-    await refreshScan();
     if (window.electronStore)
       renderImportHistory();
     if (window.electronSecret) {
       try {
         const r = await window.electronSecret.get();
-        if (r && r.available && r.value) {
-          if ($("forgetSecretBtn"))
-            $("forgetSecretBtn").hidden = false;
-          await unlock(r.value);
-        }
+        if (r && r.available && r.value)
+          paired = parseSavedPairing(r.value);
       } catch (e) {
       }
     }
+    let connected = false;
     if (window.electronWebdav) {
       try {
         const r = await window.electronWebdav.get();
         if (r && r.available && r.value) {
           const c = JSON.parse(r.value);
-          if (c && c.login && c.password) {
-            await doDavConnect(c);
-          }
-        }
-      } catch (e) {
-      }
-    } else {
-      try {
-        const s = sessionStorage.getItem("findme.dav");
-        if (s) {
-          const c = JSON.parse(s);
           if (c && c.login && c.password)
-            await doDavConnect(c);
+            connected = await doDavConnect(c, { persist: false });
         }
       } catch (e) {
       }
     }
+    updatePairHint();
+    updateForgetBtn();
+    if (!connected)
+      await refreshScan();
   }
   $("forgetSecretBtn").onclick = async () => {
+    stopPairing();
     if (window.electronSecret)
-      await window.electronSecret.clear();
-    passphrase = null;
-    if ($("passphrase"))
-      $("passphrase").value = "";
-    $("forgetSecretBtn").hidden = true;
-    setStatus("Saved account forgotten \u2014 the passphrase was removed from the OS keychain.", "ok");
+      await window.electronSecret.clear().catch(() => {
+      });
+    if (window.electronWebdav)
+      await window.electronWebdav.clear().catch(() => {
+      });
+    await apiFetch("/api/webdav/logout").catch(() => {
+    });
+    paired = null;
+    davConnected = false;
+    lastDavCreds = null;
+    sealedSets = null;
+    sealedMeta = null;
+    activeStore = null;
+    for (const k of Object.keys(sealedCache))
+      delete sealedCache[k];
+    if (appMode === "murena")
+      clearTrace();
+    $("davDisconnectBtn").hidden = true;
+    updateForgetBtn();
+    await refreshScan();
+    setStatus("Saved account forgotten: the pairing key and the Murena login were removed from this computer.", "ok");
   };
   boot();
 })();

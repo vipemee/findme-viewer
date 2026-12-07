@@ -1,95 +1,103 @@
-# FindMe Viewer
+# HopMap Viewer
 
-**Local and open source** viewer for the FindMe trace and current location, reading the
-local mirror of the Murena Workspace folder (`C:\share-murena\FindMe`).
+**Local and open source** desktop viewer for the trace recorded by the **HopMap** Android app
+([`vipemee/hopmap`](https://github.com/vipemee/hopmap), formerly FindMe). The phone publishes
+its trace, end-to-end encrypted, to the user's own Murena workspace; this viewer reads it over
+WebDAV and decrypts it **on your computer only**.
 
-Split out of the main [`vipemee/findme`](https://github.com/vipemee/findme) repository
-(the Android app). This project is becoming an **Electron desktop app** distributed as
-**release builds** on this repository's
-[Releases](https://github.com/vipemee/findme-viewer/releases) page (Windows / macOS / Linux),
-so no Node.js install is needed on the user's machine.
+Released as an **Electron desktop app** on this repository's
+[Releases](https://github.com/vipemee/hopmap-viewer/releases) page (Windows / Linux / macOS),
+so no Node.js install is needed on the user's machine. The same UI also runs as a local web page.
 
-- Server: pure Node.js, no dependencies, listens on `127.0.0.1` only — embedded in-process
-  by the Electron shell (`electron/main.cjs`), on a random free port.
-- Map: [Leaflet](https://leafletjs.com) + [OpenStreetMap](https://www.openstreetmap.org) tiles
-  (the only external requests).
-- Decryption: 100% in the renderer (WebCrypto: PBKDF2 + AES-256-GCM) — no data ever leaves
-  the machine.
+- Server: pure Node.js, no dependencies, listens on `127.0.0.1` only (embedded in-process by the
+  Electron shell, on a random free port). It proxies WebDAV calls to your Murena account and
+  decrypts nothing. Its local API refuses other hosts and cross-site requests.
+- Map: [Leaflet](https://leafletjs.com) + [OpenStreetMap](https://www.openstreetmap.org) tiles.
+  The only network traffic is OSM tiles and the WebDAV calls to your own Murena account.
+- Decryption: 100% in the window (WebCrypto). No Google services, no analytics, no tracker.
 - License: AGPL-3.0-only (see `LICENSE`).
 
-## Run — web version
-
-```bash
-npm install        # dependencies: leaflet
-npm run build      # browser bundle (public/bundle.js)
-npm start          # http://127.0.0.1:8787
-```
-
-Options: `FINDME_DATA_DIR=/path/to/FindMe FINDME_PORT=8080 npm start`
-(default `C:\share-murena\FindMe`, port `8787`).
-
-## Run — desktop (Electron)
+## Run: desktop (Electron)
 
 ```bash
 npm install
 npm run electron   # builds the bundle, then opens the desktop window
 ```
 
-Set `FINDME_DATA_DIR` to point at another local mirror folder.
+## Run: web version
+
+```bash
+npm install
+npm run build      # browser bundle (public/bundle.js)
+npm start          # http://127.0.0.1:8787   (HOPMAP_PORT=8080 to change the port)
+```
+
+The web version keeps everything in memory: reloading the page means pairing again.
+
+## Usage
+
+1. Click **🔗 Pair this desktop with my phone**.
+2. Sign in with your Murena e-mail and an **app password** (Murena → Settings → Security).
+3. A QR code appears. On the phone: **HopMap → Settings → “Pair a desktop app…” → Scan**.
+4. Both screens show the same 6-digit code. If they match, tap **Matches** on the phone.
+   The phone then seals its trace for this desktop (`HopMap/solo/<device>/keystore.sealed.viewer`)
+   and the viewer opens it.
+5. The desktop app keeps the key and the Murena login in the OS keychain (Electron `safeStorage`),
+   so the trace opens again at the next launch. **⚙ Advanced → Forget saved account** removes both.
+
+The phone re-seals the desktop copy periodically (HopMap setting “viewer re-seal interval”), so the
+viewer shows the trace **as of** that time, not live positions.
+
+**Import backup** (left panel): load a `hopmap-backup-*.json` export from the app (or
+`findme-backup-*.json` from the old FindMe app) to analyse its logs and events, or a plaintext
+GeoJSON trace. Imports are read locally and never uploaded.
+
+## Pairing (protocol v2)
+
+Specification: `docs/PAIRING-V2.md` in the HopMap repository. In short:
+
+- The QR code carries an ephemeral X25519 key of the viewer, a 128-bit secret and an expiry. It
+  goes from your screen to the phone camera, so the Murena server never sees it.
+- The phone answers in `HopMap/pairing/<id>.resp.json` with a fresh 32-byte viewer passphrase `P`,
+  encrypted with AES-256-GCM under keys derived (HKDF-SHA256) from X25519 + the QR secret, bound to
+  the whole exchange.
+- Both screens show a short code derived from the same keys; the phone shares nothing until you
+  confirm they match. This stops a server, or another phone that scanned your QR, from taking part.
+- Implementation: `src/pairing.mjs`, `src/x25519.mjs` (Electron 33 has no WebCrypto X25519).
+
+## Sealed trace format (`keystore.sealed.viewer`)
+
+```
+"FNDMKEY1" (8 bytes) || salt (16) || iv (12) || ciphertext AES-256-GCM
+key   = PBKDF2-HMAC-SHA256(passphrase, salt, 600,000 iterations, 32 bytes)
+        passphrase = base64url(P) without padding (43 characters)
+plain = JSON { v: 2, kind: "hopmap-trace", exportedAt: "…", filtered: [Feature…], raw: [Feature…] }
+```
+
+Files written by the old FindMe app (`kind: "findme-trace"`) are still accepted. The Android side is
+`mls/SealedKey.kt` and `sync/SoloSync.kt` in the HopMap repository.
+
+## Tests
+
+```bash
+npm run test:unit   # sealed format + pairing v2 (PAIRING-V2.md §13 vectors, RFC 7748); Node >= 20
+npm start & npm test   # the same + the local HTTP API (needs the server running)
+npm run test:e2e    # whole pairing + relaunch in the real Electron app, against a fake WebDAV server
+```
+
+If your system Node is older, run the unit tests with Electron's Node:
+`ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron test/pairing-v2.test.mjs`.
 
 ## Release builds
 
 ```bash
 npm run dist           # installers in release/ (AppImage/deb, NSIS, dmg)
-npm run dist:publish   # same + upload as a draft GitHub Release (provider: github,
-                       # owner vipemee, repo findme-viewer — needs GH_TOKEN)
-```
-
-## Usage
-
-1. Open the app (http://127.0.0.1:8787 for the web version) — the folder tree appears
-   (`solo/` folders and groups, number of points per `hist/` file).
-2. Click a folder (`solo` or a group id) to display it on the map.
-3. Enter the **passphrase** chosen in the Android app, then "Unlock":
-   `keystore.sealed` is decrypted in the browser → the trace (polyline) and the
-   current location (marker + accuracy circle) are displayed.
-   (`pos/` and `hist/` remain MLS-encrypted server-side — the viewer reads the sealed trace.)
-4. Keyless alternative: import a plaintext `.geojson` file via the left panel.
-
-## Sealed key format (`keystore.sealed`)
-
-Produced by the Android app (Settings → "Export sealed key"): the **plaintext trace**
-(GeoJSON envelope) encrypted with the user's passphrase — **never** the WebDAV password,
-which transits through the server:
-
-```
-"FNDMKEY1" (8 bytes) || salt (16) || iv (12) || ciphertext AES-256-GCM
-key = PBKDF2-HMAC-SHA256(phrase, salt, 600,000 iterations, 32 bytes)
-plain = JSON { v: 1, kind: "findme-trace", exportedAt: "…", features: [Feature, …] }
-```
-
-See `test/seal-format.test.js` (verified round-trip) and `src/decrypt.js`.
-The Android implementation lives in the main repo:
-`android/app/src/main/kotlin/org/findme/app/mls/SealedKey.kt`.
-
-**Risk (ADR 16, see the main repo `docs/ARCHITECTURE.md` §7)**: the sealed blob being hosted
-on the Murena server, an attacker compromising that server can attempt an offline brute-force
-of the Murena password against this file — the same risk as Nextcloud E2E encryption.
-Use a strong password.
-
-## Tests
-
-```bash
-node test/scan.test.js        # scan of the data folder
-node test/seal-format.test.js # sealed key format
-node test/http.test.js        # HTTP API (with npm start running)
-# or all three:
-npm test                      # http.test.js included, server must be running
+npm run dist:publish   # same + upload as a draft GitHub Release (needs GH_TOKEN)
 ```
 
 ## Known limitations
 
-- Without `keystore.sealed`, only folder metadata is visible (the `pos/`/`hist/` blobs remain
-  MLS-encrypted, undecryptable without the phone's keys).
-- The sealed trace is a **dated export**: run "Export sealed key" again in the app
-  to publish more recent locations.
+- Only the phone's own trace is shown. The `pos/` and `hist/` blobs stay MLS-encrypted
+  (the phone's keys never leave it); the viewer reads the copy the phone seals for it.
+- After the phone switched from FindMe to HopMap, pair again: the old app's copy was sealed by
+  the old app, in the old `FindMe/` folder.

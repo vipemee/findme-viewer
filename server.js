@@ -1,5 +1,5 @@
 /**
- * FindMe Viewer — local server (no dependencies, Node >= 14).
+ * HopMap Viewer — local server (no dependencies, Node >= 14).
  *
  * Serves the static UI (public/) and a WebDAV proxy API to the REAL Murena
  * workspace (the local mirror folder is no longer used as a data source):
@@ -7,13 +7,14 @@
  *   POST /api/webdav/login   {server, login, password} — probe the account base
  *   GET  /api/webdav/scan?path=...   PROPFIND tree of the remote folder
  *   GET  /api/webdav/file?path=...   raw remote file content
- *   PUT/DELETE /api/webdav/file?path=...  write/delete (pairing files)
+ *   PUT/DELETE /api/webdav/file?path=...  write/delete (pairing response cleanup)
  *   GET  /api/webdav/logout
+ * A WebDAV 404 is answered 404 (the pairing polls rely on it); other WebDAV errors are 502.
  *
  * The server decrypts nothing: all decryption happens in the browser.
- * The only external requests are OSM tiles and the WebDAV calls to Murena.
+ * It only talks to the WebDAV server the user logged in to (the browser also loads OSM tiles).
  *
- * Usage:  node server.js            (FINDME_PORT=8080 to change the port)
+ * Usage:  node server.js            (HOPMAP_PORT=8080 to change the port)
  *
  * The Electron shell (electron/main.cjs) embeds this server in-process
  * via startServer() instead of spawning `node server.js`.
@@ -26,7 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
 
-const DEFAULT_PORT = parseInt(process.env.FINDME_PORT || '8787', 10);
+const DEFAULT_PORT = parseInt(process.env.HOPMAP_PORT || process.env.FINDME_PORT || '8787', 10);
 const PUBLIC = path.join(__dirname, 'public');
 
 const MIME = {
@@ -64,7 +65,7 @@ const SECURITY_HEADERS = {
  *  - the Host header must name the loopback interface (a rebinding attacker's
  *    domain is rejected);
  *  - an Origin header, when sent, must also be loopback;
- *  - /api/* calls must carry X-FindMe-Client, a non-simple header that a
+ *  - /api/* calls must carry X-HopMap-Client, a non-simple header that a
  *    cross-site page cannot add without a CORS preflight (which we never allow). */
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
 function apiRequestAllowed(req) {
@@ -75,7 +76,7 @@ function apiRequestAllowed(req) {
       if (!LOOPBACK_HOST.test(new URL(origin).host)) return false;
     } catch (e) { return false; }
   }
-  return req.headers['x-findme-client'] === '1';
+  return req.headers['x-hopmap-client'] === '1';
 }
 
 function sendJson(res, code, obj) {
@@ -100,14 +101,18 @@ let davSession = null; // { server, base, auth } — memory only
 function davRequest(method, urlStr, auth, depth, body, contentType) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
-    const req = https.request({
+    // TLS only, except a WebDAV server on this machine (self-hosted / tests): plain http to a
+    // loopback address never leaves the computer.
+    const plain = u.protocol === 'http:' && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname);
+    if (u.protocol !== 'https:' && !plain) { reject(new Error('WebDAV server must use https://')); return; }
+    const req = (plain ? http : https).request({
       method,
       hostname: u.hostname,
-      port: u.port || 443,
+      port: u.port || (plain ? 80 : 443),
       path: u.pathname + u.search,
       headers: {
         'Authorization': 'Basic ' + Buffer.from(auth).toString('base64'),
-        'User-Agent': 'findme-viewer',
+        'User-Agent': 'hopmap-viewer',
         ...(depth != null ? { 'Depth': String(depth) } : {}),
         ...(body ? { 'Content-Type': contentType || 'application/xml; charset=utf-8', 'Content-Length': body.length } : {}),
       },
@@ -127,13 +132,21 @@ function davRequest(method, urlStr, auth, depth, body, contentType) {
 const PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?>' +
   '<propfind xmlns="DAV:"><prop><getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>';
 
-/** Joins a base URL with a relative path, rejecting traversal. */
+/** Joins a base URL with a relative path: rejects traversal and empty segments, and
+ *  percent-encodes each segment (so '#', '?', '%' or spaces in a name cannot change the URL). */
 function davJoin(base, rel) {
   const clean = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!clean || clean.split('/').some((s) => s === '..' || s === '.' || s === '')) {
-    if (clean !== '') throw new Error('invalid WebDAV path');
-  }
-  return base.replace(/\/+$/, '') + (clean ? '/' + clean : '');
+  if (!clean) return base.replace(/\/+$/, '');
+  const segs = clean.split('/');
+  if (segs.some((s) => s === '..' || s === '.' || s === '')) throw new Error('invalid WebDAV path');
+  return base.replace(/\/+$/, '') + '/' + segs.map(encodeURIComponent).join('/');
+}
+
+/** WebDAV status → status of the local API: 404 stays 404, credentials 401, the rest 502. */
+function apiStatus(code) {
+  if (code === 404) return 404;
+  if (code === 401 || code === 403) return 401;
+  return 502;
 }
 
 /** Minimal multistatus parser -> [{ href, size, mtime, collection }] */
@@ -155,36 +168,29 @@ function parsePropfind(xml) {
   return out;
 }
 
-/** Recursive PROPFIND Depth:1 listing -> folder tree for the UI. */
+/** Recursive PROPFIND Depth:1 listing -> folder tree for the UI. Sub-folders are listed in
+ *  parallel. File contents are never downloaded here (hist/*.bin are MLS-encrypted anyway). */
 async function davScan(base, relDir, auth, depth = 0) {
   if (depth > 6) return { name: relDir.split('/').pop(), path: relDir, type: 'dir', children: [] };
   const url = davJoin(base, relDir);
   const res = await davRequest('PROPFIND', url, auth, 1, PROPFIND_BODY);
-  if (res.code === 401 || res.code === 403) throw new Error('HTTP ' + res.code + ': WebDAV credentials rejected');
-  if (res.code < 200 || res.code >= 300) throw new Error('PROPFIND HTTP ' + res.code);
+  if (res.code < 200 || res.code >= 300) {
+    const err = new Error(res.code === 401 || res.code === 403 ? 'HTTP ' + res.code + ': WebDAV credentials rejected' : 'PROPFIND HTTP ' + res.code);
+    err.status = apiStatus(res.code);
+    throw err;
+  }
   const entries = parsePropfind(res.body.toString('utf8'));
   const selfHref = decodeURIComponent(new URL(url).pathname).replace(/\/+$/, '');
   const node = { name: relDir.split('/').filter(Boolean).pop() || base, path: relDir || '.', type: 'dir', children: [] };
+  const subdirs = [];
   for (const e of entries) {
     if (e.href === selfHref) continue; // the folder itself
     const name = e.href.split('/').pop();
     const rel = (relDir === '.' ? '' : relDir + '/') + name;
-    if (e.collection) {
-      node.children.push(await davScan(base, rel, auth, depth + 1));
-    } else {
-      const file = { name, path: rel, type: 'file', size: e.size, mtime: e.mtime ? new Date(e.mtime).toISOString() : '' };
-      if (/\.bin$/.test(name) && /(^|\/)hist\//.test(rel) && e.size > 0 && e.size < 5 * 1024 * 1024) {
-        try {
-          const f = await davRequest('GET', davJoin(base, rel), auth, null, null);
-          if (f.code === 200) {
-            const j = JSON.parse(f.body.toString('utf8'));
-            file.points = Array.isArray(j.points) ? j.points.length : null;
-          }
-        } catch (e) { /* point count is best-effort */ }
-      }
-      node.children.push(file);
-    }
+    if (e.collection) subdirs.push(davScan(base, rel, auth, depth + 1));
+    else node.children.push({ name, path: rel, type: 'file', size: e.size, mtime: e.mtime ? new Date(e.mtime).toISOString() : '' });
   }
+  node.children.push(...(await Promise.all(subdirs)));
   node.children.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
   return node;
 }
@@ -245,23 +251,25 @@ function createServer() {
     if (u.pathname === '/api/webdav/scan') {
       if (!davSession) { sendJson(res, 401, { error: 'not connected — POST /api/webdav/login first' }); return; }
       const rel = u.searchParams.get('path') || '';
-      davScan(davSession.base, rel, davSession.auth)
-        .then((tree) => sendJson(res, 200, { root: davSession.base + rel, tree }))
-        .catch((e) => sendJson(res, 502, { error: String(e.message || e) }));
+      const sess = davSession; // a logout during the scan must not break it
+      davScan(sess.base, rel, sess.auth)
+        .then((tree) => sendJson(res, 200, { root: sess.base + rel, tree }))
+        .catch((e) => sendJson(res, e.status || 502, { error: String(e.message || e) }));
       return;
     }
 
     if (u.pathname === '/api/webdav/file' && (req.method === 'PUT' || req.method === 'DELETE')) {
-      // Write/delete on the user's own WebDAV account (used by desktop↔phone pairing
-      // files under FindMe/pairing/). Path confinement to the account base via davJoin.
+      // Write/delete on the user's own WebDAV account (pairing: the viewer deletes the phone's
+      // response file after reading it). Path confinement to the account base via davJoin.
       if (!davSession) { sendJson(res, 401, { error: 'not connected — POST /api/webdav/login first' }); return; }
+      const sess = davSession; // captured: a logout while the body uploads must not crash
       const rel = u.searchParams.get('path') || '';
       let url;
-      try { url = davJoin(davSession.base, rel); } catch (e) { sendJson(res, 403, { error: String(e.message || e) }); return; }
-      const send = (method, body, ctype) => davRequest(method, url, davSession.auth, null, body, ctype)
+      try { url = davJoin(sess.base, rel); } catch (e) { sendJson(res, 403, { error: String(e.message || e) }); return; }
+      const send = (method, body, ctype) => davRequest(method, url, sess.auth, null, body, ctype)
         .then((r) => {
           if (r.code >= 200 && r.code < 300) sendJson(res, 200, { ok: true });
-          else sendJson(res, r.code === 401 || r.code === 403 ? 401 : 502, { error: method + ' HTTP ' + r.code });
+          else sendJson(res, apiStatus(r.code), { error: method + ' HTTP ' + r.code });
         })
         .catch((e) => sendJson(res, 502, { error: String(e.message || e) }));
       if (req.method === 'DELETE') { send('DELETE'); return; }
@@ -279,17 +287,17 @@ function createServer() {
         try {
           const body = Buffer.concat(chunks);
           // PUT into a missing folder returns 409: MKCOL the parent chain, then retry once.
-          let r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
+          let r = await davRequest('PUT', url, sess.auth, null, body, 'application/octet-stream');
           if (r.code === 409) {
             const segs = rel.split('/').filter(Boolean);
             for (let i = 1; i < segs.length; i++) {
-              const parent = davJoin(davSession.base, segs.slice(0, i).join('/'));
-              await davRequest('MKCOL', parent, davSession.auth, null, null).catch(() => {}); // 405 = already exists
+              const parent = davJoin(sess.base, segs.slice(0, i).join('/'));
+              await davRequest('MKCOL', parent, sess.auth, null, null).catch(() => {}); // 405 = already exists
             }
-            r = await davRequest('PUT', url, davSession.auth, null, body, 'application/octet-stream');
+            r = await davRequest('PUT', url, sess.auth, null, body, 'application/octet-stream');
           }
           if (r.code >= 200 && r.code < 300) sendJson(res, 200, { ok: true });
-          else sendJson(res, r.code === 401 || r.code === 403 ? 401 : 502, { error: 'PUT HTTP ' + r.code });
+          else sendJson(res, apiStatus(r.code), { error: 'PUT HTTP ' + r.code });
         } catch (e) {
           sendJson(res, 502, { error: String(e.message || e) });
         }
@@ -305,10 +313,10 @@ function createServer() {
       davRequest('GET', url, davSession.auth, null, null)
         .then((r) => {
           if (r.code === 200) {
-            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
             res.end(r.body);
           } else {
-            sendJson(res, r.code === 401 || r.code === 403 ? 401 : 502, { error: 'GET HTTP ' + r.code });
+            sendJson(res, apiStatus(r.code), { error: 'GET HTTP ' + r.code });
           }
         })
         .catch((e) => sendJson(res, 502, { error: String(e.message || e) }));
@@ -352,7 +360,7 @@ function startServer({ port, host } = {}) {
 
 if (require.main === module) {
   startServer().then((server) => {
-    console.log(`FindMe Viewer — http://127.0.0.1:${server.address().port}`);
+    console.log(`HopMap Viewer —http://127.0.0.1:${server.address().port}`);
     console.log('Data source: remote Murena workspace via WebDAV (connect in the UI)');
   });
 }

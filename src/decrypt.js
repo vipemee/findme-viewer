@@ -1,25 +1,28 @@
 /**
  * Decryption in the browser (no data ever leaves the page).
  *
- * keystore.sealed = "FNDMKEY1" || salt(16) || iv(12) || AES-256-GCM(enveloppe JSON)
+ * keystore.sealed.viewer = "FNDMKEY1" || salt(16) || iv(12) || AES-256-GCM(envelope JSON)
  *   key = PBKDF2-HMAC-SHA256(passphrase, salt, 600,000 iterations, 32 bytes) — WebCrypto.
+ *   (Same format as the app's SealedKey; the magic kept its historical value after the rename.)
+ * The passphrase is the one the phone handed over at pairing (base64url of 32 random bytes).
  * The decrypted envelope is the plaintext trace exported by the Android app:
- *   { v: 1, kind: "findme-trace", exportedAt: "…", features: [GeoJSON Feature, …] }
- * (Nextcloud E2E model: the Murena server only stores encrypted data).
+ *   { v, kind: "hopmap-trace", exportedAt: "…", filtered: [...], raw: [...] }
+ *   (older files: kind "findme-trace", and v1 with a single "features" list).
  */
 
 const MAGIC = 'FNDMKEY1';
 const PBKDF2_ITERATIONS = 600000;
+const TRACE_KINDS = ['hopmap-trace', 'findme-trace']; // findme-trace: written by the app before its rename
 
 function toU8(x) {
   return x instanceof Uint8Array ? x : new Uint8Array(x);
 }
 
-/** Decrypts keystore.sealed with the passphrase → parsed JSON envelope. */
+/** Decrypts a sealed trace with the passphrase → parsed JSON envelope. */
 export async function unsealKeystore(sealedBytes, passphrase) {
   const buf = toU8(sealedBytes);
   const magic = new TextDecoder().decode(buf.slice(0, 8));
-  if (magic !== MAGIC) throw new Error('Unknown sealed key format (magic)');
+  if (magic !== MAGIC) throw new Error('Unknown sealed file format');
   const salt = buf.slice(8, 24);
   const iv = buf.slice(24, 36);
   const ciphertext = buf.slice(36);
@@ -36,32 +39,16 @@ export async function unsealKeystore(sealedBytes, passphrase) {
   try {
     plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
   } catch (e) {
-    // AES-GCM tag mismatch = wrong passphrase (or the blob was sealed with an
-    // older Murena password — reset the remembered passphrase in the app Settings).
-    throw new Error('Wrong passphrase for this sealed file (pairing session mismatch — a keystore.sealed.viewer from an older pairing may still be on the phone). Retry the pairing from the phone: FindMe → Settings → “Pair a desktop app…” → scan the new QR.');
+    // AES-GCM tag mismatch: this file was sealed for another pairing (another desktop, an
+    // older pairing, or the phone unpaired this desktop).
+    throw new Error('This trace was sealed for another pairing. Pair this desktop again: HopMap → Settings → “Pair a desktop app…”.');
   }
   const text = new TextDecoder().decode(plain);
   try {
     return JSON.parse(text);
   } catch (e) {
-    // Decryption OK (correct passphrase) but binary content: old export (raw MLS state)
-    // produced by an earlier version of the app, before the JSON envelope.
-    throw new Error('Non-JSON content — old format (raw MLS state). Re-export the sealed key from the up-to-date Android app (Settings).');
+    throw new Error('Decrypted, but the content is not a trace (old format). Update the phone app and pair again.');
   }
-}
-
-/** Extracts the GeoJSON features from the decrypted envelope (v1: single trace). */
-export function traceFeatures(envelope) {
-  if (!envelope || envelope.kind !== 'findme-trace') {
-    throw new Error('Enveloppe inconnue (kind=' + (envelope && envelope.kind) + ')');
-  }
-  if (Array.isArray(envelope.filtered) && Array.isArray(envelope.raw)) {
-    return envelope.filtered; // v2: caller should use traceSets() to get both
-  }
-  if (!Array.isArray(envelope.features)) {
-    throw new Error('Enveloppe inconnue (pas de features)');
-  }
-  return envelope.features;
 }
 
 /**
@@ -71,8 +58,8 @@ export function traceFeatures(envelope) {
  * v1 envelopes (single "features") are returned as both filtered and raw.
  */
 export function traceSets(envelope) {
-  if (!envelope || envelope.kind !== 'findme-trace') {
-    throw new Error('Enveloppe inconnue (kind=' + (envelope && envelope.kind) + ')');
+  if (!envelope || !TRACE_KINDS.includes(envelope.kind)) {
+    throw new Error('Unknown sealed content (kind=' + (envelope && envelope.kind) + ')');
   }
   if (Array.isArray(envelope.filtered) && Array.isArray(envelope.raw)) {
     return { filtered: envelope.filtered, raw: envelope.raw };
@@ -80,5 +67,5 @@ export function traceSets(envelope) {
   if (Array.isArray(envelope.features)) {
     return { filtered: envelope.features, raw: envelope.features };
   }
-  throw new Error('Enveloppe inconnue (pas de features)');
+  throw new Error('Unknown sealed content (no trace)');
 }

@@ -1,0 +1,235 @@
+/**
+ * End-to-end test of pairing v2 + relaunch, in the real Electron app, against an in-memory fake
+ * WebDAV server (plain http on 127.0.0.1). The test plays the phone:
+ *   1. connect in the pairing modal, wait for the QR code;
+ *   2. answer HopMap/pairing/<id>.resp.json exactly like Pairing.kt does;
+ *   3. check the SAS shown by the viewer, then publish keystore.sealed.viewer ("Matches");
+ *   4. check the trace is displayed, the pairing is kept after a reload (W0-3) and a re-seal is picked up.
+ * A stale keystore.sealed.viewer of another device is present: the viewer must skip it.
+ *
+ * The page's RNG and clock are pinned while the QR is generated, so the test can rebuild the
+ * session (it cannot read the QR image). Nothing in the app exposes the QR secret.
+ *
+ *   npx electron test/e2e-pairing.cjs
+ */
+'use strict';
+
+const { app, BrowserWindow } = require('electron');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hopmap-e2e-'));
+app.setPath('userData', tmp); // own keychain files + own single-instance lock
+
+const LOGIN = 'alice@example.org';
+const APP_PASSWORD = 'app-pass-123';
+const BASE = '/remote.php/webdav/';
+
+/* ---------- fake WebDAV ---------- */
+
+const files = new Map(); // 'HopMap/solo/x/pos.bin' -> { body, mtime }
+const dirs = new Set(['']);
+function addDirs(rel) {
+  const segs = rel.split('/');
+  for (let i = 1; i <= segs.length; i++) dirs.add(segs.slice(0, i).join('/'));
+}
+function putFile(rel, body) {
+  addDirs(rel.split('/').slice(0, -1).join('/'));
+  // Distinct, increasing mtimes even within the same second (WebDAV has 1 s resolution).
+  const last = Math.max(0, ...[...files.values()].map((f) => f.mtime.getTime()));
+  files.set(rel, { body: Buffer.from(body), mtime: new Date(Math.max(Date.now(), last + 1000)) });
+}
+
+function propEntry(rel, isDir) {
+  const href = BASE + rel.split('/').filter(Boolean).map(encodeURIComponent).join('/') + (isDir ? '/' : '');
+  const f = files.get(rel);
+  return `<d:response><d:href>${href}</d:href><d:propstat><d:prop>` +
+    (isDir ? '<d:resourcetype><d:collection/></d:resourcetype>' : `<d:resourcetype/><d:getcontentlength>${f.body.length}</d:getcontentlength><d:getlastmodified>${f.mtime.toUTCString()}</d:getlastmodified>`) +
+    '</d:prop></d:propstat></d:response>';
+}
+
+function davServer() {
+  return http.createServer((req, res) => {
+    const auth = Buffer.from((req.headers.authorization || '').replace(/^Basic /, ''), 'base64').toString();
+    if (auth !== LOGIN + ':' + APP_PASSWORD) { res.writeHead(401); res.end(); return; }
+    const u = new URL(req.url, 'http://x');
+    if (!u.pathname.startsWith(BASE.slice(0, -1))) { res.writeHead(404); res.end(); return; }
+    const rel = decodeURIComponent(u.pathname.slice(BASE.length)).replace(/\/+$/, '');
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const m = req.method;
+      if (m === 'PROPFIND') {
+        if (dirs.has(rel)) {
+          const kids = new Set();
+          for (const d of dirs) if (d && d !== rel && d.startsWith(rel ? rel + '/' : '') && !d.slice(rel ? rel.length + 1 : 0).includes('/')) kids.add(propEntry(d, true));
+          for (const f of files.keys()) if (f.startsWith(rel ? rel + '/' : '') && !f.slice(rel ? rel.length + 1 : 0).includes('/')) kids.add(propEntry(f, false));
+          const self = propEntry(rel, true);
+          res.writeHead(207, { 'Content-Type': 'application/xml' });
+          res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${self}${req.headers.depth === '0' ? '' : [...kids].join('')}</d:multistatus>`);
+        } else if (files.has(rel)) {
+          res.writeHead(207); res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${propEntry(rel, false)}</d:multistatus>`);
+        } else { res.writeHead(404); res.end(); }
+      } else if (m === 'GET') {
+        const f = files.get(rel);
+        if (!f) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200); res.end(f.body);
+      } else if (m === 'PUT') {
+        if (!dirs.has(rel.split('/').slice(0, -1).join('/'))) { res.writeHead(409); res.end(); return; }
+        putFile(rel, Buffer.concat(chunks)); res.writeHead(201); res.end();
+      } else if (m === 'DELETE') {
+        res.writeHead(files.delete(rel) ? 204 : 404); res.end();
+      } else if (m === 'MKCOL') {
+        if (dirs.has(rel)) { res.writeHead(405); res.end(); return; }
+        addDirs(rel); res.writeHead(201); res.end();
+      } else { res.writeHead(405); res.end(); }
+    });
+  });
+}
+
+/* ---------- phone side ---------- */
+
+async function seal(text, passphrase) { // SealedKey.seal: FNDMKEY1 || salt || iv || AES-GCM(PBKDF2 600k)
+  const subtle = globalThis.crypto.subtle;
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const km = await subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const key = await subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)));
+  return Buffer.concat([Buffer.from('FNDMKEY1'), salt, iv, ct]);
+}
+
+function trace(n) {
+  const pt = (i) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [2.35 + i / 1000, 48.85] }, properties: { timestamp: new Date(Date.UTC(2026, 11, 7, 10, i)).toISOString(), accuracy_m: 8 } });
+  const filtered = Array.from({ length: n }, (_, i) => pt(i));
+  return JSON.stringify({ v: 2, kind: 'hopmap-trace', exportedAt: new Date().toISOString(), filtered, raw: [...filtered, pt(n)] });
+}
+
+/* ---------- helpers ---------- */
+
+let win;
+const js = (code) => win.webContents.executeJavaScript(code, true);
+async function waitFor(code, what, ms = 60000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await js(code).catch(() => null);
+    if (v) return v;
+    if (Date.now() - t0 > ms) {
+      const st = await js(`(document.getElementById('davStatus')||{}).textContent + ' | ' + (document.getElementById('pairModalBody')||{}).textContent`).catch(() => '');
+      throw new Error('timeout waiting for ' + what + ' — page: ' + st.replace(/\s+/g, ' ').slice(0, 400));
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+const ok = (msg) => console.log(msg + ': OK');
+
+async function run() {
+  const Pair = await import(pathToFileURL(path.join(__dirname, '../src/pairing.mjs')).href);
+  const { x25519, x25519Public } = await import(pathToFileURL(path.join(__dirname, '../src/x25519.mjs')).href);
+  const subtle = globalThis.crypto.subtle;
+
+  const dav = davServer();
+  await new Promise((r) => dav.listen(0, '127.0.0.1', r));
+  const davUrl = `http://127.0.0.1:${dav.address().port}`;
+  putFile('HopMap/solo/aaaa-other/pos.bin', 'mls');
+  putFile('HopMap/solo/aaaa-other/keystore.sealed.viewer', await seal(trace(9), 'another-pairing'));
+  putFile('HopMap/solo/mydevice/pos.bin', 'mls');
+
+  require('../electron/main.cjs');
+  await new Promise((resolve) => {
+    const check = () => {
+      win = BrowserWindow.getAllWindows()[0];
+      if (win && !win.webContents.isLoading() && win.webContents.getURL().startsWith('http')) resolve();
+      else setTimeout(check, 100);
+    };
+    check();
+  });
+  await waitFor(`!!document.getElementById('pairBtn')`, 'page');
+  ok('app window loaded');
+
+  // Not paired yet: the lost-phone warning is visible.
+  await waitFor(`!document.getElementById('pairHint').hidden`, 'pair hint');
+  ok('"not paired" warning shown');
+
+  // 1-2/ connect
+  await js(`document.getElementById('pairBtn').click()`);
+  await waitFor(`!!document.getElementById('davEmail')`, 'connect step');
+  await js(`(() => {
+    window.__rng = []; window.__realRng = crypto.getRandomValues.bind(crypto); window.__realNow = Date.now;
+    const T = Date.now(); window.__T = T; Date.now = () => T;
+    crypto.getRandomValues = (a) => { window.__realRng(a); window.__rng.push(Array.from(a)); return a; };
+    document.getElementById('davEmail').value = ${JSON.stringify(LOGIN)};
+    document.getElementById('davPassword').value = ${JSON.stringify(APP_PASSWORD)};
+    document.getElementById('davServer').value = ${JSON.stringify(davUrl)};
+    document.getElementById('pairConnectBtn').click();
+  })()`);
+
+  // 3/ QR
+  await waitFor(`!!document.querySelector('#pairQr img')`, 'QR code');
+  const [rng, T] = await js(`(() => { const r = window.__rng; crypto.getRandomValues = window.__realRng; Date.now = window.__realNow; return [r, window.__T]; })()`);
+  const [vkPriv, id, s] = rng.slice(-3).map((a) => Uint8Array.from(a));
+  const sess = Pair.newSession({ vkPriv, id, s, exp: Math.floor(T / 1000) + 540 });
+  ok('QR shown (session ' + sess.idHex.slice(0, 8) + '…)');
+
+  // Phone: Pairing.start → response file (create-only), keeps P.
+  const phonePriv = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const P = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const pk = x25519Public(phonePriv);
+  const th = await Pair.transcriptHash(sess, pk);
+  const { kEnc, kSas } = await Pair.deriveKeys(x25519(phonePriv, sess.vk), sess.s, th);
+  const aes = await subtle.importKey('raw', kEnc, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: th }, aes, P));
+  const sas = await Pair.sasOf(kSas);
+  const respRel = `HopMap/pairing/${sess.idHex}.resp.json`;
+  addDirs('HopMap/pairing');
+  putFile(respRel, JSON.stringify({ v: 2, pk: Pair.b64(pk), nonce: Pair.b64(nonce), ct: Pair.b64(ct), createdAt: Date.now() }));
+
+  // 4/ SAS
+  const shown = await waitFor(`(document.getElementById('pairSas') || {}).textContent`, 'SAS');
+  if (shown !== sas) throw new Error(`SAS mismatch: viewer ${shown}, phone ${sas}`);
+  ok('viewer shows the same SAS as the phone (' + sas + ')');
+  await waitFor(`true`, 'tick', 1000);
+  for (let i = 0; i < 50 && files.has(respRel); i++) await new Promise((r) => setTimeout(r, 100));
+  if (files.has(respRel)) throw new Error('response file not deleted by the viewer');
+  ok('response file deleted after use');
+
+  // Phone: "Matches" → keystore.sealed.viewer sealed with P.
+  const passphrase = Pair.passphraseOf(P);
+  putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(2), passphrase));
+  await waitFor(`/Paired/.test(document.getElementById('pairModalBody').textContent)`, 'paired step', 90000);
+  await waitFor(`/Trace 2 pt\\(s\\) \\/ raw 3 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 'trace displayed');
+  ok('paired, the other device\'s stale copy skipped, trace displayed');
+  if (!fs.existsSync(path.join(tmp, 'account.sealed'))) throw new Error('pairing key not stored in the OS keychain');
+  ok('pairing key stored with safeStorage');
+  await js(`document.getElementById('pairModalClose').click()`);
+  await waitFor(`document.getElementById('pairModal').hidden && document.getElementById('pairHint').hidden`, 'modal closed');
+
+  // W0-3: relaunch (reload) → reconnect from the keychain, open the viewer copy, no re-pairing.
+  win.webContents.reload();
+  await new Promise((r) => win.webContents.once('did-finish-load', r));
+  await waitFor(`/Trace 2 pt\\(s\\)/.test((document.getElementById('davStatus')||{}).textContent)`, 'trace after reload');
+  ok('reload: trace reopened from the saved pairing');
+
+  // Periodic re-seal by the phone → picked up on refresh.
+  putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(5), passphrase));
+  await js(`document.getElementById('refreshBtn').click()`);
+  await waitFor(`/Trace 5 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 're-sealed trace');
+  ok('re-sealed trace picked up on refresh');
+
+  // Forget saved account → keychain files removed, warning back.
+  await js(`document.getElementById('forgetSecretBtn').click()`);
+  await waitFor(`!document.getElementById('pairHint').hidden`, 'forgotten');
+  if (fs.existsSync(path.join(tmp, 'account.sealed')) || fs.existsSync(path.join(tmp, 'webdav.sealed'))) throw new Error('keychain files left after Forget');
+  ok('"Forget saved account" removes the key and the login');
+  dav.close();
+}
+
+app.whenReady().then(() => run().then(
+  () => { console.log('e2e pairing: ALL OK'); app.exit(0); },
+  (e) => { console.error('FAIL:', e.message); app.exit(1); },
+));
+setTimeout(() => { console.error('FAIL: global timeout'); app.exit(1); }, 240000);
