@@ -253,6 +253,9 @@ async function run() {
   // Second phone on the same account: its own key, both stay paired.
   const selectDevice = (v) => js(`(() => { const e = document.getElementById('deviceSelect'); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change')); })()`);
   const status = () => js(`document.getElementById('davStatus').textContent`);
+  const animalOf = (dir) => js(`(document.querySelector('.dev-row[data-dir="${dir}"] svg') || {}).innerHTML`);
+  const firstAnimal = await animalOf('HopMap/solo/mydevice');
+  if (!firstAnimal) throw new Error('first phone has no animal in the Phones list');
   const s3 = await beginPairing();
   const second = await phoneResponse(s3);
   await waitFor(`!!document.getElementById('pairSas')`, 'second phone SAS');
@@ -293,7 +296,9 @@ async function run() {
     await new Promise((r) => setTimeout(r, 2500));
     fs.writeFileSync(process.env.E2E_SHOT, (await win.webContents.capturePage()).toPNG());
   }
-  ok('several phones: both on the map with different animals, hide/show per phone');
+  if ((await animalOf('HopMap/solo/mydevice')) !== firstAnimal) throw new Error('the first phone changed animal after pairing a second one');
+  if ((await animalOf('HopMap/solo/phone2')) === firstAnimal) throw new Error('both phones share one animal');
+  ok('several phones: both on the map with different animals, hide/show per phone, animals stay put');
 
   // Forget one phone: the other stays paired.
   await selectDevice('HopMap/solo/phone2');

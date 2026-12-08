@@ -96,7 +96,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 ## 7. Documentation
 
-- [ ] README screenshots of the new pairing steps
+- [~] README screenshots: first run + two phones done; the pairing modal steps (QR, SAS) still missing (they need the fake phone of the e2e test)
 - [x] `docs/ADR-0001-sealed-copy.md`, ADR: why the viewer receives a sealed copy instead of joining the MLS group
 - [x] Explain in the README that the app is server-free and relies on the user's Murena
   workspace (open "later" item shared with the app)

@@ -53,6 +53,17 @@ The web version keeps everything in memory: reloading the page means pairing aga
 The phone re-seals the desktop copy periodically (HopMap setting “viewer re-seal interval”), so the
 viewer shows the trace **as of** that time, not live positions.
 
+![First run: the pairing call to action on the map](docs/screenshots/first-run.png)
+
+**Several phones.** Pair each phone the same way (**Pair another phone**). The **Phones** list in the
+left panel shows them all, each with its own animal and colour (frog, toad, tadpole, tree frog) on the
+map. The eye shows or hides a phone; clicking a phone selects it for details, ← → stepping and phase
+analysis. **⚙ Advanced → Forget this phone** removes the key of the selected phone only.
+
+![Two phones on the map, each with its own animal](docs/screenshots/two-phones.png)
+
+*Screenshots use made-up demo data. Map © OpenStreetMap contributors.*
+
 **Import backup** (left panel): load a `hopmap-backup-*.json` export from the app (or
 `findme-backup-*.json` from the old FindMe app) to analyse its logs and events, or a plaintext
 GeoJSON trace. Imports are read locally and never uploaded.

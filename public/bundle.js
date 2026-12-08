@@ -622,9 +622,18 @@
   ];
   var REPLAY_STYLE = { kind: "frog", fill: "#f2b705", stroke: "#a87b00" };
   function deviceStyle(dir) {
-    const dirs = pairings.map((x) => dirOf(x.sealedPath)).sort();
-    const i = dirs.indexOf(dir);
-    return DEVICE_STYLES[(i < 0 ? 0 : i) % DEVICE_STYLES.length];
+    const pr = pairings.find((x) => dirOf(x.sealedPath) === dir);
+    return DEVICE_STYLES[(pr && Number.isInteger(pr.style) ? pr.style : 0) % DEVICE_STYLES.length];
+  }
+  function assignStyles(list) {
+    const used = new Set(list.filter((x) => Number.isInteger(x.style)).map((x) => x.style % DEVICE_STYLES.length));
+    for (const x of list) {
+      if (Number.isInteger(x.style)) continue;
+      let i = 0;
+      while (used.has(i) && used.size < DEVICE_STYLES.length) i++;
+      x.style = i % DEVICE_STYLES.length;
+      used.add(x.style);
+    }
   }
   function frogShapes(kind, f, st) {
     const eye = (x, y, r, pr) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#fff"/><circle cx="${x}" cy="${y}" r="${pr}" fill="#111"/>`;
@@ -2331,7 +2340,10 @@ ${rBlocks.join(",\n")}
   }
   async function completePairing(pr, file) {
     paired = { passphrase: pr.passphrase, sealedPath: file.path };
+    const prev = pairings.find((x) => dirOf(x.sealedPath) === dirOf(file.path));
+    if (prev) paired.style = prev.style;
     pairings = pairings.filter((x) => dirOf(x.sealedPath) !== dirOf(file.path)).concat(paired);
+    assignStyles(pairings);
     clearInterval(pr.timer);
     pairing = null;
     pr.passphrase = null;
@@ -2346,7 +2358,7 @@ ${rBlocks.join(",\n")}
     const ok = (x) => x && typeof x.passphrase === "string" && typeof x.sealedPath === "string";
     try {
       const j = JSON.parse(value);
-      if (j && j.v === 3 && Array.isArray(j.pairings)) return j.pairings.filter(ok).map((x) => ({ passphrase: x.passphrase, sealedPath: x.sealedPath }));
+      if (j && j.v === 3 && Array.isArray(j.pairings)) return j.pairings.filter(ok).map((x) => ({ passphrase: x.passphrase, sealedPath: x.sealedPath, style: Number.isInteger(x.style) ? x.style : void 0 }));
       if (j && j.v === 2 && ok(j)) return [{ passphrase: j.passphrase, sealedPath: j.sealedPath }];
     } catch (e) {
     }
@@ -2419,6 +2431,7 @@ ${rBlocks.join(",\n")}
         const r = await window.electronSecret.get();
         if (r && r.available && r.value) {
           pairings = parseSavedPairing(r.value);
+          assignStyles(pairings);
           paired = pairings[pairings.length - 1] || null;
         }
       } catch (e) {
