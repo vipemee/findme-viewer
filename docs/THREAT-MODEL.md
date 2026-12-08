@@ -16,17 +16,19 @@ What the viewer protects, against whom, and where the limits are.
 | Network observer | TLS to Murena; tile requests to `tile.openstreetmap.org` (tile coordinates, so roughly the area you look at) | Trace content |
 | OpenStreetMap | Which map tiles you load | Your trace points |
 | Local viewer server (`server.js`, 127.0.0.1) | WebDAV login (memory only) and ciphertext it proxies | `P`, plaintext: decryption happens in the renderer |
-| Another local user (same OS account) | Whatever the OS lets that account read: `userData/*.sealed` are encrypted with the OS keychain (`safeStorage`) | |
+| Another local process (same OS account) | Can read the process memory and use the keychain as the user (not defended). Cannot call the desktop app's local API without the IPC-delivered token | |
 | Another local user (other OS account) | Nothing in the user's profile | |
 | A web page in the user's browser | Only what the loopback API accepts (see below) | |
 
 ## Controls
 
 - **Loopback only**: the server binds to 127.0.0.1.
-- **API guard**: every `/api/*` call needs the `X-HopMap-Client` header and a loopback `Host`/`Origin`.
-  This stops DNS rebinding and cross-site requests from other pages; a custom header cannot be set
-  by a plain cross-origin form or image request. A per-launch random token was judged redundant for
-  now (see WORKPLAN §3).
+- **API guard**: every `/api/*` call needs the `X-HopMap-Client` header, a loopback `Host`/`Origin` and the
+  per-launch random `X-HopMap-Token`. The first two stop DNS rebinding and cross-site requests. The token
+  stops other local processes: in the desktop app it reaches the window over IPC (preload) and is never
+  in the served HTML, so a process that merely connects to the port cannot call the API. In the web
+  version (`npm start`) there is no such channel, the token is in the page, and a local process can read
+  it: there the protection is against other sites only.
 - **CSP**: scripts from this origin only; images from this origin, `data:` and `tile.openstreetmap.org`;
   `connect-src 'self'`; no framing, no forms.
 - **Electron**: sandboxed renderer, `will-navigate` and `window.open` go to the system browser,

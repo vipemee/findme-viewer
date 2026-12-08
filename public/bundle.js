@@ -847,8 +847,9 @@
     const i = Math.min(pts.length - 1, Math.floor(replay.pos));
     $("replayTime").textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : "";
   }
+  var API_TOKEN = window.hopmapApiToken || (document.querySelector('meta[name="hopmap-token"]') || {}).content || "";
   function apiFetch(url, opts = {}) {
-    return fetch(url, { ...opts, headers: { "X-HopMap-Client": "1", ...opts.headers || {} } });
+    return fetch(url, { ...opts, headers: { "X-HopMap-Client": "1", "X-HopMap-Token": API_TOKEN, ...opts.headers || {} } });
   }
   function fmtTs(ts) {
     const d = new Date(ts);

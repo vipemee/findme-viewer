@@ -196,6 +196,17 @@ async function run() {
   await waitFor(`!!document.getElementById('pairBtn')`, 'page');
   ok('app window loaded');
 
+  // Local API token: delivered over IPC, never in the served HTML; calls without it are refused.
+  const tokenCheck = await js(`(async () => {
+    const html = await (await fetch('/')).text();
+    const noToken = await fetch('/api/webdav/scan?path=HopMap', { headers: { 'X-HopMap-Client': '1' } });
+    const withToken = await fetch('/api/webdav/scan?path=HopMap', { headers: { 'X-HopMap-Client': '1', 'X-HopMap-Token': window.hopmapApiToken } });
+    return { len: (window.hopmapApiToken || '').length, inHtml: html.includes(window.hopmapApiToken), emptyMeta: html.includes('name="hopmap-token" content=""'), noToken: noToken.status, withToken: withToken.status };
+  })()`);
+  if (tokenCheck.len < 32 || tokenCheck.inHtml || !tokenCheck.emptyMeta) throw new Error('API token delivery wrong: ' + JSON.stringify(tokenCheck));
+  if (tokenCheck.noToken !== 403 || tokenCheck.withToken !== 401) throw new Error('API token enforcement wrong: ' + JSON.stringify(tokenCheck));
+  ok('API token: delivered over IPC (not in the HTML), required by the API (403 without, 401 not-logged-in with)');
+
   // Not paired yet: the lost-phone warning is visible.
   await waitFor(`!document.getElementById('pairHint').hidden`, 'pair hint');
   ok('"not paired" warning shown');

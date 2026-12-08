@@ -10,6 +10,9 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Token of the local API (see server.js): only this window gets it.
+contextBridge.exposeInMainWorld('hopmapApiToken', ipcRenderer.sendSync('hopmap-api-token'));
+
 contextBridge.exposeInMainWorld('electronSecret', {
   get: () => ipcRenderer.invoke('hopmap-secret-get'),
   set: (v) => ipcRenderer.invoke('hopmap-secret-set', v),

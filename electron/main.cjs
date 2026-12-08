@@ -20,6 +20,7 @@ const { app, BrowserWindow, ipcMain, safeStorage, dialog, shell } = require('ele
 const fs = require('fs');
 const path = require('path');
 const { startServer } = require('../server.js');
+const crypto = require('crypto');
 
 const MAX_IMPORT_BYTES = 50 * 1024 * 1024; // a backup export is a few MB at most
 const IMPORT_EXT = /\.(json|geojson)$/i;
@@ -46,6 +47,11 @@ function handle(channel, fn) {
     return fn(event, ...args);
   });
 }
+
+// Synchronous on purpose: the preload needs the token before the page's scripts run.
+ipcMain.on('hopmap-api-token', (event) => {
+  event.returnValue = isTrustedSender(event) ? apiToken : '';
+});
 
 /* ---------- navigation / external links ---------- */
 
@@ -183,9 +189,14 @@ if (!gotLock) {
   });
 }
 
+/* Per-launch secret of the local API: given to the server and to our own window only (IPC below), never
+ * written into the served HTML. */
+const apiToken = crypto.randomBytes(24).toString('hex');
+
 async function createWindow() {
   server = await startServer({
     port: 0, // random free port: never clashes with a running `npm start`
+    token: apiToken,
   });
   appOrigin = `http://127.0.0.1:${server.address().port}`;
 

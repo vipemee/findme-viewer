@@ -24,6 +24,7 @@
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { URL } = require('url');
 
@@ -66,9 +67,19 @@ const SECURITY_HEADERS = {
  *    domain is rejected);
  *  - an Origin header, when sent, must also be loopback;
  *  - /api/* calls must carry X-HopMap-Client, a non-simple header that a
- *    cross-site page cannot add without a CORS preflight (which we never allow). */
+ *    cross-site page cannot add without a CORS preflight (which we never allow);
+ *  - and X-HopMap-Token, a random per-launch secret. The Electron shell hands it to its window over
+ *    IPC (it is never in the HTML), so another local process cannot call the API even though it can
+ *    set headers. The web version (npm start) has no such channel: the token is put in the page
+ *    (<meta name="hopmap-token">), which only stops cross-site and stale-tab requests. */
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
-function apiRequestAllowed(req) {
+function tokenOk(req, token) {
+  const got = Buffer.from(String(req.headers['x-hopmap-token'] || ''));
+  const want = Buffer.from(token);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+function apiRequestAllowed(req, token) {
   if (!LOOPBACK_HOST.test(req.headers.host || '')) return false;
   const origin = req.headers.origin;
   if (origin) {
@@ -76,7 +87,7 @@ function apiRequestAllowed(req) {
       if (!LOOPBACK_HOST.test(new URL(origin).host)) return false;
     } catch (e) { return false; }
   }
-  return req.headers['x-hopmap-client'] === '1';
+  return req.headers['x-hopmap-client'] === '1' && tokenOk(req, token);
 }
 
 function sendJson(res, code, obj) {
@@ -195,14 +206,20 @@ async function davScan(base, relDir, auth, depth = 0) {
   return node;
 }
 
-/** Creates the HTTP server: static UI from public/ + the WebDAV proxy API. */
-function createServer() {
+/**
+ * Creates the HTTP server: static UI from public/ + the WebDAV proxy API.
+ * opts.token: the API token the embedding app delivers to its page itself (Electron: IPC); the HTML
+ * then never contains it. Without it a random token is generated and put in the page.
+ */
+function createServer(opts = {}) {
+  const injectToken = !opts.token;
+  const token = opts.token || crypto.randomBytes(24).toString('hex');
   return http.createServer((req, res) => {
     let u;
     try { u = new URL(req.url, 'http://localhost'); } catch (e) { res.writeHead(400); res.end('bad request'); return; }
 
-    if (u.pathname.startsWith('/api/') && !apiRequestAllowed(req)) {
-      sendJson(res, 403, { error: 'forbidden: local API requires the viewer client header on a loopback host' });
+    if (u.pathname.startsWith('/api/') && !apiRequestAllowed(req, token)) {
+      sendJson(res, 403, { error: 'forbidden: local API requires the viewer client header and token on a loopback host' });
       return;
     }
 
@@ -335,6 +352,9 @@ function createServer() {
       if (err) {
         res.writeHead(404); res.end('not found'); return;
       }
+      if (injectToken && path.basename(abs) === 'index.html' && LOOPBACK_HOST.test(req.headers.host || '')) {
+        data = Buffer.from(data.toString('utf8').replace('<meta name="hopmap-token" content="">', '<meta name="hopmap-token" content="' + token + '">'));
+      }
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream',
         'Cache-Control': 'no-cache', // always serve the latest bundle.js after `npm run build`
@@ -350,8 +370,8 @@ function createServer() {
  * port 0 picks a random free port (used by the Electron shell so it never
  * clashes with a concurrently running `npm start`).
  */
-function startServer({ port, host } = {}) {
-  const server = createServer();
+function startServer({ port, host, token } = {}) {
+  const server = createServer({ token });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port != null ? port : DEFAULT_PORT, host || '127.0.0.1', () => resolve(server));
@@ -360,7 +380,7 @@ function startServer({ port, host } = {}) {
 
 if (require.main === module) {
   startServer().then((server) => {
-    console.log(`HopMap Viewer —http://127.0.0.1:${server.address().port}`);
+    console.log(`HopMap Viewer — http://127.0.0.1:${server.address().port}`);
     console.log('Data source: remote Murena workspace via WebDAV (connect in the UI)');
   });
 }

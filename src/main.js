@@ -648,9 +648,12 @@ function updateReplayLabel() {
   $('replayTime').textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : '';
 }
 
-/** fetch() for the local /api/* proxy: adds the header the server requires (anti-CSRF / DNS rebinding). */
+/** Token of the local API: from the Electron preload (IPC), else from the page (web version). */
+const API_TOKEN = window.hopmapApiToken || (document.querySelector('meta[name="hopmap-token"]') || {}).content || '';
+
+/** fetch() for the local /api/* proxy: adds the headers the server requires (anti-CSRF / DNS rebinding / other local processes). */
 function apiFetch(url, opts = {}) {
-  return fetch(url, { ...opts, headers: { 'X-HopMap-Client': '1', ...(opts.headers || {}) } });
+  return fetch(url, { ...opts, headers: { 'X-HopMap-Client': '1', 'X-HopMap-Token': API_TOKEN, ...(opts.headers || {}) } });
 }
 
 /** Formats an ISO-8601 UTC timestamp in the browser's local time (handles UTC+1/+2). */

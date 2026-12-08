@@ -44,8 +44,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 ## 3. Security hardening
 
-- [ ] Per-launch random API token (header + page injection) on top of the Host/Origin/client-header
-  checks (work plan W0-4; judged redundant for now)
+- [x] Per-launch random API token (2026-12-08): `X-HopMap-Token` checked in constant time; Electron delivers it over IPC
+  (never in the HTML), the web version injects it in the page. Tested: `test/http.test.js`, e2e.
 - [~] PBKDF2 Web Worker: NOT needed as described: WebCrypto deriveKey already runs off the main thread in Chromium. If a freeze remains it is JSON.parse + drawTraceSets: profile that instead (W1)
 - [x] Wipe `paired.passphrase` string handling: JS strings can't be zeroed, keep the lifetime short
   (document the limit in a threat-model note)
