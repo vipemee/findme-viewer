@@ -17,7 +17,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [x] **(user)** Rename the GitHub repo `vipemee/findme-viewer` → `vipemee/hopmap-viewer`
   (`package.json` `publish.repo` already says `hopmap-viewer`; GitHub redirects the old URL)
 - [x] Rename `findme-viewer.bat` → `hopmap-viewer.bat` (gitignored) and update AGENTS.md
-- [ ] **(user)** Pair once with the new HopMap phone app (the old `FindMe/` copy and the old
+- [x] **(user)** Pair once with the new HopMap phone app (the old `FindMe/` copy and the old
   saved key are not readable; userData moved to the "HopMap Viewer" folder)
 - [x] **(user)** Uninstall the old `org.findme.app` after exporting a backup (App section)
 
@@ -37,7 +37,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [~] e2e tests for the unhappy paths (done: key no longer opens, viewer copy deleted, tampered response,
   "Codes differ", Cancel then re-open; open: QR expiry (needs a clock the page can fast-forward), wrong account)
 - [x] `safeStorage` moved to the async API (sync one is deprecated in Electron 45; old files stay readable)
-- [ ] Re-check against the phone's real build (all tests so far use the §13 vectors and a simulated
+- [x] Re-check against the phone's real build (2026-12-08: first real pairing with the HopMap app OK, checked by the user) (all tests so far use the §13 vectors and a simulated
   phone): first real pairing = acceptance test, record the result here
 
 ## 3. Security hardening
