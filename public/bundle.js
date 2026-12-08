@@ -303,6 +303,16 @@
     if (!activeStore) activeStore = paired.sealedPath ? dirOf(paired.sealedPath) : null;
     if (activeStore) await showStore(activeStore);
   }
+  function makeActionable(el) {
+    el.tabIndex = 0;
+    el.setAttribute("role", "button");
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        el.click();
+      }
+    });
+  }
   function renderTree(node) {
     const el = $("tree");
     el.innerHTML = "";
@@ -322,6 +332,7 @@
       if (isStore(node)) {
         label.title = "Click to show this device on the map";
         label.onclick = () => selectStore(node.path);
+        makeActionable(label);
       }
     } else {
       li.className = "file";
@@ -1439,6 +1450,7 @@ ${rBlocks.join(",\n")}
       el.style.cursor = "pointer";
       el.title = "Click to isolate this phase on the map";
       el.onclick = () => togglePhase(n);
+      makeActionable(el);
     });
     renderPhaseTimeline();
   }
@@ -1457,6 +1469,7 @@ ${rBlocks.join(",\n")}
     }).join("");
     host.querySelectorAll(".phase-mini").forEach((el) => {
       el.onclick = () => togglePhase(+el.dataset.phase);
+      makeActionable(el);
     });
     document.querySelectorAll(".phase-step").forEach((el, i) => el.classList.toggle("active", i === activePhase));
   }

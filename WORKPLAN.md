@@ -77,8 +77,10 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [ ] Phase analysis: phase-to-phase median accuracy vs category correlation (open TODO item)
 - [ ] Groups: today only the paired phone's own trace is shown; viewer support for
   `HopMap/<groupId>/` (members, colours, icons) depends on the app's A4-1 and A0-5
-- [ ] Accessibility pass: contrast audit of the whole UI, not only disabled buttons; keyboard
-  access to the tree and the map controls; screen-reader test of the pairing modal
+- [~] Accessibility pass: done: button fills under white text darkened to 5.3:1 (`--btn`), store folders and
+  phase rows reachable by keyboard (Tab/Enter/Space, `role=button`). Open: a full contrast audit with a tool
+  (only the main pairs were computed by hand), screen-reader test of the pairing modal and of the map points
+  (Leaflet markers are not keyboard-reachable; ← → stepping covers the trace)
 - [ ] Message language: UI is English only; decide on `fr` when the app ships `values-fr` (A4-9)
 
 ## 6. Cross-repo dependencies (owned by the Android app agent)

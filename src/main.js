@@ -80,6 +80,15 @@ async function refreshScan() {
   if (activeStore) await showStore(activeStore);
 }
 
+/** Makes a clickable non-button element reachable by keyboard (Tab, Enter / Space) and announced as a button. */
+function makeActionable(el) {
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+  });
+}
+
 function renderTree(node) {
   const el = $('tree');
   el.innerHTML = '';
@@ -103,6 +112,7 @@ function treeNode(node, depth) {
     if (isStore(node)) {
       label.title = 'Click to show this device on the map';
       label.onclick = () => selectStore(node.path);
+      makeActionable(label);
     }
   } else {
     li.className = 'file';
@@ -1343,6 +1353,7 @@ function analyzePhases() {
     el.style.cursor = 'pointer';
     el.title = 'Click to isolate this phase on the map';
     el.onclick = () => togglePhase(n);
+    makeActionable(el);
   });
   renderPhaseTimeline();
 }
@@ -1363,7 +1374,7 @@ function renderPhaseTimeline() {
       `<span class="phase-icon">${meta.icon}</span> <b>#${n + 1} ${meta.label}</b>` +
       `<span class="phase-meta">${ph.rows.length} pts · ${t0}→${t1}</span></div>`;
   }).join('');
-  host.querySelectorAll('.phase-mini').forEach((el) => { el.onclick = () => togglePhase(+el.dataset.phase); });
+  host.querySelectorAll('.phase-mini').forEach((el) => { el.onclick = () => togglePhase(+el.dataset.phase); makeActionable(el); });
   // Highlight the matching step in the full Phases view as well
   document.querySelectorAll('.phase-step').forEach((el, i) => el.classList.toggle('active', i === activePhase));
 }
