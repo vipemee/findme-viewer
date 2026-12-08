@@ -19,7 +19,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [x] Rename `findme-viewer.bat` → `hopmap-viewer.bat` (gitignored) and update AGENTS.md
 - [ ] **(user)** Pair once with the new HopMap phone app (the old `FindMe/` copy and the old
   saved key are not readable; userData moved to the "HopMap Viewer" folder)
-- [ ] **(user)** Uninstall the old `org.findme.app` after exporting a backup (App section)
+- [x] **(user)** Uninstall the old `org.findme.app` after exporting a backup (App section)
 
 ## 2. Pairing v2: edge cases not covered yet
 
