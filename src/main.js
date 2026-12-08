@@ -519,19 +519,34 @@ function hopArc(a, b, n) {
 
 /** Lily pads on every point, dashed arcs between them; older hops fade (bucketed: a handful of layers,
  * not one per segment). onPadClick(i) is called with the point index. */
-function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0]) {
+/** Arc colours when "Colour hops by motion" is on (text-safe colours are not needed here: these are lines). */
+const MOTION_COLORS = { stopped: '#c98a0b', walking: '#2e8b57', vehicle: '#2b6a96' };
+let colorByMotion = false;
+
+/** Motion of each point: its own movement stamp, else the previous point's (same rule as the phase analysis). */
+function motionsOf(pts) {
+  let prev = 'unknown';
+  return pts.map((p) => { const m = p.f.properties?.movement; if (m) prev = m; return prev; });
+}
+
+function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0], byMotion = false) {
   const n = pts.length;
   const BUCKETS = 6;
   const samples = n > 3000 ? 4 : 10;
-  const buckets = Array.from({ length: BUCKETS }, () => []);
+  // One multi-polyline per (motion, age) pair: a handful of layers whatever the trace length.
+  const motions = byMotion ? motionsOf(pts) : null;
+  const buckets = new Map();
   for (let i = 1; i < n; i++) {
     const age = Math.min(BUCKETS - 1, Math.floor(((i - 1) / Math.max(1, n - 1)) * BUCKETS));
-    buckets[age].push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
+    const key = (motions ? motions[i] : '') + '|' + age;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
   }
-  buckets.forEach((lines, b) => {
-    if (!lines.length) return;
+  buckets.forEach((lines, key) => {
+    const [motion, ageStr] = key.split('|');
+    const b = +ageStr;
     L.polyline(lines, {
-      color: style.arc, weight: 3, dashArray: '2 7', lineCap: 'round',
+      color: (motions && MOTION_COLORS[motion]) || style.arc, weight: 3, dashArray: '2 7', lineCap: 'round',
       opacity: 0.3 + 0.7 * (b / (BUCKETS - 1)), interactive: false,
     }).addTo(layer);
   });
@@ -1015,7 +1030,7 @@ function drawFeatures(features) {
 
   traceLayer = L.layerGroup();
   const latlngs = pts.map((p) => [p.lat, p.lon]);
-  addHopTrace(traceLayer, pts, null);
+  addHopTrace(traceLayer, pts, null, DEVICE_STYLES[0], colorByMotion);
   const last = pts[pts.length - 1];
   const acc = last.f.properties?.accuracy_m;
   const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
@@ -1139,7 +1154,7 @@ function drawTraceSets(allSets) {
   if (filteredPts.length) {
     const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
     const st = appMode === 'murena' && activeStore ? deviceStyle(activeStore) : DEVICE_STYLES[0];
-    addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st);
+    addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st, colorByMotion);
     const last = filteredPts[filteredPts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
@@ -2370,6 +2385,19 @@ $('davDisconnectBtn').onclick = async () => {
   await refreshScan();
 };
 $('rejectedToggle').onclick = () => setRejectedVisible(!rejectedOn);
+$('motionColorToggle').onclick = () => {
+  colorByMotion = !colorByMotion;
+  $('motionColorToggle').classList.toggle('on', colorByMotion);
+  $('motionColorToggle').setAttribute('aria-pressed', String(colorByMotion));
+  $('motionLegend').hidden = !colorByMotion;
+  const c = map.getCenter(), z = map.getZoom();
+  const keepFollow = followPosition;
+  followPosition = false; // redraw in place: do not jump to the latest point
+  if (lastSets) drawTraceSets(lastSets);
+  else if (filteredPtsArr.length && appMode === 'import') drawFeatures(filteredPtsArr.map((q) => q.f));
+  followPosition = keepFollow;
+  map.setView(c, z, { animate: false });
+};
 $('downloadGeojson').onclick = downloadGeojson;
 
 /* ---------- collapsible left/right docks ---------- */

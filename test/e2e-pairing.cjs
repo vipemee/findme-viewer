@@ -110,7 +110,7 @@ async function seal(text, passphrase) { // SealedKey.seal: FNDMKEY1 || salt || i
 }
 
 function trace(n) {
-  const pt = (i) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [2.35 + i / 1000, 48.85] }, properties: { timestamp: new Date(Date.UTC(2026, 11, 7, 10, i)).toISOString(), accuracy_m: 8 } });
+  const pt = (i) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [2.35 + i / 1000, 48.85] }, properties: { timestamp: new Date(Date.UTC(2026, 11, 7, 10, i)).toISOString(), accuracy_m: 8, movement: i < 2 ? 'walking' : 'vehicle' } });
   const filtered = Array.from({ length: n }, (_, i) => pt(i));
   return JSON.stringify({ v: 2, kind: 'hopmap-trace', exportedAt: new Date().toISOString(), filtered, raw: [...filtered, pt(n)] });
 }
@@ -271,6 +271,17 @@ async function run() {
   await js(`document.getElementById('refreshBtn').click()`);
   await waitFor(`/Trace 5 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 're-sealed trace');
   ok('re-sealed trace picked up on refresh');
+
+  // Colour hops by motion: one colour per phone by default, one per movement when switched on.
+  const hopColours = () => js(`[...new Set([...document.querySelectorAll('.leaflet-overlay-pane path[stroke-dasharray]')].map((e) => e.getAttribute('stroke')))].sort()`);
+  const before = await hopColours();
+  await js(`document.getElementById('motionColorToggle').click()`);
+  await waitFor(`!document.getElementById('motionLegend').hidden`, 'motion legend');
+  const during = await hopColours();
+  if (before.length !== 1 || during.length < 2) throw new Error('hop colours: ' + JSON.stringify({ before, during }));
+  await js(`document.getElementById('motionColorToggle').click()`);
+  await waitFor(`document.getElementById('motionLegend').hidden`, 'motion legend hidden');
+  ok('colour hops by motion: ' + before.length + ' colour by default, ' + during.length + ' when on');
 
   // Date range filter: from 10:03 UTC keeps 2 of the 5 trace points (1 min apart); "All" restores them.
   await js(`(() => {

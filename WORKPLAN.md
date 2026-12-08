@@ -79,7 +79,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 - [x] Map loading indicator (tiles + decryption) (W3)
 - [x] Timeline controls: fit-to-trace button + date-range filter (From/To, 1 h, 24 h, All) (W3)
-- [ ] Per-motion-mode segment colours, once the app's A3 motion types exist (W3)
+- [x] Per-motion-mode segment colours: opt-in "Colour hops by motion" toggle + legend (walking / vehicle / stopped, from the points' `movement` stamp, same inheritance rule as the phase analysis); off by default so a phone stays one colour. Applies to the selected phone and imports; other phones keep their colour. e2e covers it.
 - [x] Show how stale the copy is more visibly (e.g. orange badge when `exportedAt` is older than
   2× the phone's re-seal interval)
 - [ ] Phase analysis: phase-to-phase median accuracy vs category correlation (open TODO item)

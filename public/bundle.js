@@ -689,19 +689,33 @@
     }
     return out;
   }
-  function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0]) {
+  var MOTION_COLORS = { stopped: "#c98a0b", walking: "#2e8b57", vehicle: "#2b6a96" };
+  var colorByMotion = false;
+  function motionsOf(pts) {
+    let prev = "unknown";
+    return pts.map((p) => {
+      const m = p.f.properties?.movement;
+      if (m) prev = m;
+      return prev;
+    });
+  }
+  function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0], byMotion = false) {
     const n = pts.length;
     const BUCKETS = 6;
     const samples = n > 3e3 ? 4 : 10;
-    const buckets = Array.from({ length: BUCKETS }, () => []);
+    const motions = byMotion ? motionsOf(pts) : null;
+    const buckets = /* @__PURE__ */ new Map();
     for (let i = 1; i < n; i++) {
       const age = Math.min(BUCKETS - 1, Math.floor((i - 1) / Math.max(1, n - 1) * BUCKETS));
-      buckets[age].push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
+      const key = (motions ? motions[i] : "") + "|" + age;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
     }
-    buckets.forEach((lines, b) => {
-      if (!lines.length) return;
+    buckets.forEach((lines, key) => {
+      const [motion, ageStr] = key.split("|");
+      const b = +ageStr;
       L.polyline(lines, {
-        color: style.arc,
+        color: motions && MOTION_COLORS[motion] || style.arc,
         weight: 3,
         dashArray: "2 7",
         lineCap: "round",
@@ -1173,7 +1187,7 @@ ${rBlocks.join(",\n")}
     startReplay(pts);
     traceLayer = L.layerGroup();
     const latlngs = pts.map((p) => [p.lat, p.lon]);
-    addHopTrace(traceLayer, pts, null);
+    addHopTrace(traceLayer, pts, null, DEVICE_STYLES[0], colorByMotion);
     const last = pts[pts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
@@ -1285,7 +1299,7 @@ ${rBlocks.join(",\n")}
     if (filteredPts.length) {
       const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
       const st = appMode === "murena" && activeStore ? deviceStyle(activeStore) : DEVICE_STYLES[0];
-      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st);
+      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st, colorByMotion);
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
@@ -2416,6 +2430,19 @@ ${rBlocks.join(",\n")}
     await refreshScan();
   };
   $("rejectedToggle").onclick = () => setRejectedVisible(!rejectedOn);
+  $("motionColorToggle").onclick = () => {
+    colorByMotion = !colorByMotion;
+    $("motionColorToggle").classList.toggle("on", colorByMotion);
+    $("motionColorToggle").setAttribute("aria-pressed", String(colorByMotion));
+    $("motionLegend").hidden = !colorByMotion;
+    const c = map.getCenter(), z = map.getZoom();
+    const keepFollow = followPosition;
+    followPosition = false;
+    if (lastSets) drawTraceSets(lastSets);
+    else if (filteredPtsArr.length && appMode === "import") drawFeatures(filteredPtsArr.map((q) => q.f));
+    followPosition = keepFollow;
+    map.setView(c, z, { animate: false });
+  };
   $("downloadGeojson").onclick = downloadGeojson;
   function toggleDock(cls) {
     document.body.classList.toggle(cls);
