@@ -67,9 +67,10 @@ function openExternalSafe(url) {
  * false, e.g. headless Linux), the app falls back to memory-only. */
 
 /* On Linux without a keyring Electron falls back to a hard-coded password ("basic_text"):
- * that is no protection, so treat it as "no keychain" (memory-only). */
-function keychainOk() {
-  if (!safeStorage.isEncryptionAvailable()) return false;
+ * that is no protection, so treat it as "no keychain" (memory-only). Async safeStorage API: the sync
+ * one is deprecated; data written by the sync API stays readable. */
+async function keychainOk() {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
   if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
     const b = safeStorage.getSelectedStorageBackend();
     if (b === 'basic_text' || b === 'unknown') return false;
@@ -77,24 +78,29 @@ function keychainOk() {
   return true;
 }
 
-function secretFile() { return path.join(app.getPath('userData'), 'account.sealed'); }
-
-handle('hopmap-secret-get', () => {
+/** Reads and decrypts a keychain file; re-encrypts it in place when the OS asks for it (key rotation). */
+async function readSecret(file) {
+  if (!(await keychainOk())) return { available: false, value: null };
   try {
-    if (!keychainOk()) return { available: false, value: null };
-    const f = secretFile();
-    if (!fs.existsSync(f)) return { available: true, value: null };
-    return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
+    if (!fs.existsSync(file)) return { available: true, value: null };
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(fs.readFileSync(file));
+    if (shouldReEncrypt) fs.writeFileSync(file, await safeStorage.encryptStringAsync(result));
+    return { available: true, value: result };
   } catch (e) {
     return { available: true, value: null };
   }
-});
+}
 
-handle('hopmap-secret-set', (_e, value) => {
-  if (!keychainOk() || typeof value !== 'string' || !value) return false;
-  fs.writeFileSync(secretFile(), safeStorage.encryptString(value));
+async function writeSecret(file, value) {
+  if (typeof value !== 'string' || !value || !(await keychainOk())) return false;
+  fs.writeFileSync(file, await safeStorage.encryptStringAsync(value));
   return true;
-});
+}
+
+function secretFile() { return path.join(app.getPath('userData'), 'account.sealed'); }
+
+handle('hopmap-secret-get', () => readSecret(secretFile()));
+handle('hopmap-secret-set', (_e, value) => writeSecret(secretFile(), value));
 
 handle('hopmap-secret-clear', () => {
   try { fs.unlinkSync(secretFile()); } catch (e) { /* not present */ }
@@ -106,22 +112,8 @@ handle('hopmap-secret-clear', () => {
 
 function webdavFile() { return path.join(app.getPath('userData'), 'webdav.sealed'); }
 
-handle('hopmap-webdav-get', () => {
-  try {
-    if (!keychainOk()) return { available: false, value: null };
-    const f = webdavFile();
-    if (!fs.existsSync(f)) return { available: true, value: null };
-    return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
-  } catch (e) {
-    return { available: true, value: null };
-  }
-});
-
-handle('hopmap-webdav-set', (_e, value) => {
-  if (!keychainOk() || typeof value !== 'string' || !value) return false;
-  fs.writeFileSync(webdavFile(), safeStorage.encryptString(value));
-  return true;
-});
+handle('hopmap-webdav-get', () => readSecret(webdavFile()));
+handle('hopmap-webdav-set', (_e, value) => writeSecret(webdavFile(), value));
 
 handle('hopmap-webdav-clear', () => {
   try { fs.unlinkSync(webdavFile()); } catch (e) { /* not present */ }

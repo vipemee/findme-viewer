@@ -33,8 +33,9 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
 - [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
   because the PC clock is off (the phone says "expired")
-- [~] e2e tests for the unhappy paths (done: key no longer opens, viewer copy deleted; open: "Codes differ", QR expiry, tampered response, wrong
-  account, Cancel then re-open (only the happy path is automated today)
+- [~] e2e tests for the unhappy paths (done: key no longer opens, viewer copy deleted, tampered response,
+  "Codes differ", Cancel then re-open; open: QR expiry (needs a clock the page can fast-forward), wrong account)
+- [x] `safeStorage` moved to the async API (sync one is deprecated in Electron 45; old files stay readable)
 - [ ] Re-check against the phone's real build (all tests so far use the §13 vectors and a simulated
   phone): first real pairing = acceptance test, record the result here
 

@@ -126,14 +126,59 @@ async function waitFor(code, what, ms = 60000) {
 }
 const ok = (msg) => console.log(msg + ': OK');
 
+/* The test plays the phone. beginPairing: open the modal, connect, wait for the QR, and rebuild the
+ * session from the pinned RNG/clock. phoneResponse: write HopMap/pairing/<id>.resp.json like Pairing.kt. */
+let Pair, x25519, x25519Public, davUrl;
+
+async function beginPairing() {
+  // Pin RNG + clock BEFORE the modal opens: when already connected it goes straight to the QR.
+  await js(`(() => {
+    window.__rng = []; window.__realRng = crypto.getRandomValues.bind(crypto); window.__realNow = Date.now;
+    const T = Date.now(); window.__T = T; Date.now = () => T;
+    crypto.getRandomValues = (a) => { window.__realRng(a); window.__rng.push(Array.from(a)); return a; };
+    document.getElementById('pairBtn').click();
+  })()`);
+  await waitFor(`!!document.getElementById('davEmail') || !!document.querySelector('#pairQr img')`, 'connect step or QR');
+  await js(`(() => {
+    const e = document.getElementById('davEmail');
+    if (!e) return;
+    e.value = ${JSON.stringify(LOGIN)};
+    document.getElementById('davPassword').value = ${JSON.stringify(APP_PASSWORD)};
+    document.getElementById('davServer').value = ${JSON.stringify(davUrl)};
+    document.getElementById('pairConnectBtn').click();
+  })()`);
+  await waitFor(`!!document.querySelector('#pairQr img')`, 'QR code');
+  const [rng, T] = await js(`(() => { const r = window.__rng; crypto.getRandomValues = window.__realRng; Date.now = window.__realNow; return [r, window.__T]; })()`);
+  const [vkPriv, id, s] = rng.slice(-3).map((a) => Uint8Array.from(a));
+  return Pair.newSession({ vkPriv, id, s, exp: Math.floor(T / 1000) + 540 });
+}
+
+async function phoneResponse(sess, { tamper = false } = {}) {
+  const subtle = globalThis.crypto.subtle;
+  const phonePriv = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const P = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const pk = x25519Public(phonePriv);
+  const th = await Pair.transcriptHash(sess, pk);
+  const { kEnc, kSas } = await Pair.deriveKeys(x25519(phonePriv, sess.vk), sess.s, th);
+  const aes = await subtle.importKey('raw', kEnc, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: th }, aes, P));
+  if (tamper) ct[0] ^= 0xff;
+  const sas = await Pair.sasOf(kSas);
+  const respRel = `HopMap/pairing/${sess.idHex}.resp.json`;
+  addDirs('HopMap/pairing');
+  putFile(respRel, JSON.stringify({ v: 2, pk: Pair.b64(pk), nonce: Pair.b64(nonce), ct: Pair.b64(ct), createdAt: Date.now() }));
+  return { sas, P, respRel };
+}
+
 async function run() {
-  const Pair = await import(pathToFileURL(path.join(__dirname, '../src/pairing.mjs')).href);
-  const { x25519, x25519Public } = await import(pathToFileURL(path.join(__dirname, '../src/x25519.mjs')).href);
+  Pair = await import(pathToFileURL(path.join(__dirname, '../src/pairing.mjs')).href);
+  ({ x25519, x25519Public } = await import(pathToFileURL(path.join(__dirname, '../src/x25519.mjs')).href));
   const subtle = globalThis.crypto.subtle;
 
   const dav = davServer();
   await new Promise((r) => dav.listen(0, '127.0.0.1', r));
-  const davUrl = `http://127.0.0.1:${dav.address().port}`;
+  davUrl = `http://127.0.0.1:${dav.address().port}`;
   putFile('HopMap/solo/aaaa-other/pos.bin', 'mls');
   putFile('HopMap/solo/aaaa-other/keystore.sealed.viewer', await seal(trace(9), 'another-pairing'));
   putFile('HopMap/solo/mydevice/pos.bin', 'mls');
@@ -154,39 +199,12 @@ async function run() {
   await waitFor(`!document.getElementById('pairHint').hidden`, 'pair hint');
   ok('"not paired" warning shown');
 
-  // 1-2/ connect
-  await js(`document.getElementById('pairBtn').click()`);
-  await waitFor(`!!document.getElementById('davEmail')`, 'connect step');
-  await js(`(() => {
-    window.__rng = []; window.__realRng = crypto.getRandomValues.bind(crypto); window.__realNow = Date.now;
-    const T = Date.now(); window.__T = T; Date.now = () => T;
-    crypto.getRandomValues = (a) => { window.__realRng(a); window.__rng.push(Array.from(a)); return a; };
-    document.getElementById('davEmail').value = ${JSON.stringify(LOGIN)};
-    document.getElementById('davPassword').value = ${JSON.stringify(APP_PASSWORD)};
-    document.getElementById('davServer').value = ${JSON.stringify(davUrl)};
-    document.getElementById('pairConnectBtn').click();
-  })()`);
-
-  // 3/ QR
-  await waitFor(`!!document.querySelector('#pairQr img')`, 'QR code');
-  const [rng, T] = await js(`(() => { const r = window.__rng; crypto.getRandomValues = window.__realRng; Date.now = window.__realNow; return [r, window.__T]; })()`);
-  const [vkPriv, id, s] = rng.slice(-3).map((a) => Uint8Array.from(a));
-  const sess = Pair.newSession({ vkPriv, id, s, exp: Math.floor(T / 1000) + 540 });
+  // 1-3/ connect, QR
+  const sess = await beginPairing();
   ok('QR shown (session ' + sess.idHex.slice(0, 8) + '…)');
 
   // Phone: Pairing.start → response file (create-only), keeps P.
-  const phonePriv = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const P = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const pk = x25519Public(phonePriv);
-  const th = await Pair.transcriptHash(sess, pk);
-  const { kEnc, kSas } = await Pair.deriveKeys(x25519(phonePriv, sess.vk), sess.s, th);
-  const aes = await subtle.importKey('raw', kEnc, 'AES-GCM', false, ['encrypt']);
-  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: th }, aes, P));
-  const sas = await Pair.sasOf(kSas);
-  const respRel = `HopMap/pairing/${sess.idHex}.resp.json`;
-  addDirs('HopMap/pairing');
-  putFile(respRel, JSON.stringify({ v: 2, pk: Pair.b64(pk), nonce: Pair.b64(nonce), ct: Pair.b64(ct), createdAt: Date.now() }));
+  const { sas, P, respRel } = await phoneResponse(sess);
 
   // 4/ SAS
   const shown = await waitFor(`(document.getElementById('pairSas') || {}).textContent`, 'SAS');
@@ -249,6 +267,40 @@ async function run() {
   await waitFor(`!document.getElementById('pairHint').hidden`, 'forgotten');
   if (fs.existsSync(path.join(tmp, 'account.sealed')) || fs.existsSync(path.join(tmp, 'webdav.sealed'))) throw new Error('keychain files left after Forget');
   ok('"Forget saved account" removes the key and the login');
+  // ---- unhappy paths (pairing modal) ----
+  const closeModal = async () => {
+    await js(`document.getElementById('pairModalClose').click()`);
+    await waitFor(`document.getElementById('pairModal').hidden`, 'modal closed');
+  };
+
+  // Tampered response from a "phone": refused, clear failure, nothing paired.
+  let s2 = await beginPairing();
+  await phoneResponse(s2, { tamper: true });
+  await waitFor(`/Pairing failed/.test(document.getElementById('pairModalBody').textContent)`, 'tampered response refused');
+  await closeModal();
+  if (fs.existsSync(path.join(tmp, 'account.sealed'))) throw new Error('a key was stored after a tampered response');
+  ok('unhappy path: tampered response refused, nothing stored');
+
+  // "Codes differ": the user aborts at the SAS step.
+  s2 = await beginPairing();
+  await phoneResponse(s2);
+  await waitFor(`!!document.getElementById('pairSasMismatch')`, 'SAS step');
+  await js(`document.getElementById('pairSasMismatch').click()`);
+  await waitFor(`/codes did not match/.test(document.getElementById('pairModalBody').textContent)`, 'codes differ message');
+  await closeModal();
+  if (fs.existsSync(path.join(tmp, 'account.sealed'))) throw new Error('a key was stored after "Codes differ"');
+  ok('unhappy path: "Codes differ" stops the pairing, nothing stored');
+
+  // Cancel at the QR step, then re-open: a fresh session works.
+  await beginPairing();
+  await js(`document.getElementById('pairModalCancel').click()`);
+  await waitFor(`document.getElementById('pairModal').hidden`, 'cancelled');
+  s2 = await beginPairing();
+  if (!s2.idHex) throw new Error('no session after cancel + re-open');
+  await js(`document.getElementById('pairModalCancel').click()`);
+  await waitFor(`document.getElementById('pairModal').hidden`, 'cancelled again');
+  ok('unhappy path: Cancel then re-open gives a fresh QR session');
+
   dav.close();
 }
 
