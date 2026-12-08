@@ -20,6 +20,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const AUDIT = require('./contrast-audit.cjs');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hopmap-e2e-'));
 app.setPath('userData', tmp); // own keychain files + own single-instance lock
@@ -202,6 +203,9 @@ async function run() {
   // 1-3/ connect, QR
   const sess = await beginPairing();
   ok('QR shown (session ' + sess.idHex.slice(0, 8) + '…)');
+  const bad1 = await js(AUDIT);
+  if (bad1.length) throw new Error('contrast (pairing modal, QR step):\n  ' + bad1.join('\n  '));
+  ok('contrast audit: pairing modal (QR step) passes WCAG AA');
 
   // Phone: Pairing.start → response file (create-only), keeps P.
   const { sas, P, respRel } = await phoneResponse(sess);
@@ -291,6 +295,11 @@ async function run() {
   await eye('HopMap/solo/phone2');
   await eye('HopMap/solo/mydevice');
   await waitFor(`document.querySelectorAll('.frog-icon').length === 2`, 'both shown again');
+  await js(`document.getElementById('advancedMenu').open = true`);
+  const bad2 = await js(AUDIT);
+  if (bad2.length) throw new Error('contrast (two phones view):\n  ' + bad2.join('\n  '));
+  ok('contrast audit: two-phone view (Phones list, folders, point info, Advanced) passes WCAG AA');
+  await js(`document.getElementById('advancedMenu').open = false`);
   if (process.env.E2E_SHOT) { // optional: screenshot of the two-phone view
     win.setSize(1400, 850); win.showInactive();
     await new Promise((r) => setTimeout(r, 2500));

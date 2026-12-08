@@ -81,9 +81,12 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [ ] Groups: today only the paired phone's own trace is shown; viewer support for
   `HopMap/<groupId>/` (members, colours, icons) depends on the app's A4-1 and A0-5
 - [~] Accessibility pass: done: button fills under white text darkened to 5.3:1 (`--btn`), store folders and
-  phase rows reachable by keyboard (Tab/Enter/Space, `role=button`). Open: a full contrast audit with a tool
-  (only the main pairs were computed by hand), screen-reader test of the pairing modal and of the map points
-  (Leaflet markers are not keyboard-reachable; ← → stepping covers the trace)
+  phase rows reachable by keyboard (Tab/Enter/Space, `role=button`); automated WCAG AA contrast audit
+  (`test/contrast-audit.cjs`, run in the e2e at the QR step and in the two-phone view; also run by hand on
+  the empty, import and Phases views): it found and fixed hint text on white, the Follow button, muted text,
+  code chips, walking/stopped colours, tree metadata. Open: screen-reader test of the pairing modal and of the
+  map points (needs a human with a screen reader; Leaflet markers are not keyboard-reachable, ← → stepping
+  covers the trace)
 - [ ] Message language: UI is English only; decide on `fr` when the app ships `values-fr` (A4-9)
 
 ## 6. Cross-repo dependencies (owned by the Android app agent)

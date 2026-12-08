@@ -17,10 +17,12 @@
   --surface-2: #f5f9f2;
   --line: #d3e0cc;
   --ink: #223a2c;
-  --muted: #5d7466;
+  --muted: #51685a;
   --water: #b8d3e8;
   --water-700: #2b6a96;
   --amber: #c98a0b;
+  --amber-text: #8a5a07;   /* amber as text: 6:1 on white (the fill amber is 3:1) */
+  --green-text: #1d6b42;
   --amber-bg: #fdf3d8;
   --danger: #b83a2e;
   --danger-bg: #fbe9e6;
@@ -90,7 +92,7 @@ code { background: var(--g-950); padding: 1px 4px; border-radius: 3px; font-size
 .tree .label:hover { color: var(--g-400); }
 .tree .file .label { cursor: pointer; color: #c7d8cc; font-weight: 400; }
 .tree .file .label.active { color: var(--g-500); }
-.tree .meta { color: #7f9a89; font-size: 10px; }
+.tree .meta { color: #98b3a4; font-size: 10px; }
 .tree .badge { font-size: 10px; background: var(--g-800); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
 .tree .badge.enc { background: #5b4a1e; color: #f3cf6b; }
 .tree .badge.sealed { background: var(--g-700); color: #c9f2d6; }
@@ -123,7 +125,7 @@ main { position: relative; }
   background: #fff; font-size: 18px; color: var(--ink); box-shadow: var(--shadow);
 }
 .map-controls .mapbtn:hover { background: var(--g-100); }
-#followBtn { opacity: .6; }
+#followBtn { background: #fff; }
 #followBtn.on { opacity: 1; background: var(--g-200); box-shadow: var(--shadow), inset 0 0 0 2px var(--g-600); }
 
 .map-busy {
@@ -238,8 +240,8 @@ td.diff { background: var(--amber-bg); font-weight: bold; }
 .pt-head .mini.ok { background: var(--g-200); color: var(--g-700); cursor: default; }
 .pt-phase { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
 .pt-phase.cat-vehicle { color: var(--water-700); }
-.pt-phase.cat-walking { color: var(--g-600); }
-.pt-phase.cat-stopped { color: var(--amber); }
+.pt-phase.cat-walking { color: var(--green-text); }
+.pt-phase.cat-stopped { color: var(--amber-text); }
 table.pt { width: 100%; border-collapse: collapse; font-size: 11px; }
 table.pt td { border-top: 1px solid var(--line); padding: 3px 6px; vertical-align: top; word-break: break-all; }
 table.pt td:first-child { color: var(--muted); white-space: nowrap; }
@@ -332,8 +334,8 @@ body.right-collapsed .edge-tab.right { display: block; }
 .phase-meta { margin-left: auto; font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
 .phase-stats { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--ink); margin-top: 4px; }
 tr.cat-vehicle td:first-child { color: var(--water-700); font-weight: 600; }
-tr.cat-walking td:first-child { color: var(--g-600); font-weight: 600; }
-tr.cat-stopped td:first-child { color: var(--amber); font-weight: 600; }
+tr.cat-walking td:first-child { color: var(--green-text); font-weight: 600; }
+tr.cat-stopped td:first-child { color: var(--amber-text); font-weight: 600; }
 
 /* date range filter (right dock) */
 .range { margin: 0 0 10px; }
@@ -368,3 +370,7 @@ tr.cat-stopped td:first-child { color: var(--amber); font-weight: 600; }
 .dev-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .dev-txt b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dev-txt small { font-size: 11px; color: var(--on-dark-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* light surfaces: the global .hint / code colours are for the dark sidebar */
+.modal-card .hint, .page .hint, .card .hint, #rightDock .hint { color: var(--muted); }
+.modal-card code, .page code, .card code, #rightDock code { background: var(--g-100); color: var(--g-700); }
