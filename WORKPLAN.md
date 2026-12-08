@@ -61,11 +61,16 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [x] Bump `esbuild` (0.28.2) and `electron-builder` (26.18.0)
 - [~] Full `npm run dist` fails here (winCodeSign needs symlink privilege): enable Windows
   developer mode or build in CI; until then the manual `release/win-unpacked` refresh in AGENTS.md
-- [ ] Linux targets (AppImage, deb): never built since the rename; build and smoke-test on Linux
-  (path handling, `safeStorage` backend, `Esc`/focus behaviour)
+- [~] Linux targets (AppImage, deb): app code reviewed for Windows-only assumptions (none found: `path`, `app.getPath`,
+  `safeStorage`); AppImage build is in the release workflow and an experimental `e2e-linux` CI job (xvfb +
+  gnome-keyring, `continue-on-error`) will give the first Linux smoke test: NEITHER HAS RUN YET. Still needs a human
+  on a real desktop: `Esc`/focus behaviour, keyring prompt, .deb (maintainer e-mail decision)
 - [x] CI (.github/workflows/ci.yml, not yet run on GitHub): build the bundle, run `test:unit`, `test:e2e`, and fail if `public/bundle.js` differs
   from the source (or stop committing it) (W2)
-- [ ] Release assets: names and update channel for `hopmap-viewer` (first GitHub Release)
+- [~] Release assets: names `HopMap-Viewer-${version}-${os}-${arch}.${ext}`, tag-triggered draft-release workflow
+  (`.github/workflows/release.yml`, NOT yet run), no auto-update by design (privacy: no network call of its own).
+  Open: a .deb needs a maintainer e-mail in package.json (user decision), macOS dmg is not built (nobody to test),
+  code signing (Windows SmartScreen will warn on an unsigned installer)
 - [x] `.gitattributes` (`* text=auto eol=lf`) to stop the LF/CRLF warnings on every commit
 - [x] Node: system Node is v15; document one supported way to run tests (currently Electron's Node via
   `ELECTRON_RUN_AS_NODE=1`)

@@ -122,6 +122,11 @@ npm run dist           # installers in release/ (AppImage/deb, NSIS, dmg)
 npm run dist:publish   # same + upload as a draft GitHub Release (needs GH_TOKEN)
 ```
 
+Assets are named `HopMap-Viewer-<version>-<os>-<arch>.<ext>`. Pushing a tag such as `v0.1.0` runs
+`.github/workflows/release.yml`, which builds the Windows installer and a Linux AppImage and attaches
+them to a **draft** GitHub Release for review. **No auto-update**: the app makes no network call of its
+own, so new versions are downloaded by hand from the Releases page.
+
 ## Known limitations
 
 - Only the phone's own trace is shown. The `pos/` and `hist/` blobs stay MLS-encrypted

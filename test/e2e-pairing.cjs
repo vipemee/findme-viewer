@@ -22,6 +22,12 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const AUDIT = require('./contrast-audit.cjs');
 
+// CI on Linux (see .github/workflows/ci.yml): no SUID sandbox, and a real keyring backend for safeStorage.
+if (process.platform === 'linux' && process.env.CI) {
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
+}
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hopmap-e2e-'));
 app.setPath('userData', tmp); // own keychain files + own single-instance lock
 

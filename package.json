@@ -44,6 +44,8 @@
     ],
     "linux": {
       "icon": "electron/icon.png",
+      "category": "Utility",
+      "synopsis": "Local viewer for the HopMap phone trace",
       "target": [
         "AppImage",
         "deb"
@@ -59,6 +61,8 @@
       "target": [
         "dmg"
       ]
-    }
-  }
+    },
+    "artifactName": "HopMap-Viewer-${version}-${os}-${arch}.${ext}"
+  },
+  "homepage": "https://github.com/vipemee/hopmap-viewer"
 }
