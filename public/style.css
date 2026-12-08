@@ -353,3 +353,18 @@ tr.cat-stopped td:first-child { color: var(--amber); font-weight: 600; }
   background: var(--g-800); color: var(--on-dark); cursor: pointer; font: inherit; font-size: 12px;
 }
 #sidebar input[type=file]::file-selector-button:hover { border-color: var(--g-500); }
+
+/* Phones list (several phones at once) */
+.dev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.dev-row { display: flex; gap: 6px; align-items: stretch; }
+#sidebar .dev-row button { background: var(--g-950); border: 1px solid var(--g-800); color: var(--on-dark); font-weight: 500; }
+#sidebar .dev-row button:hover { border-color: var(--g-400); background: var(--g-950); }
+#sidebar .dev-eye { width: 38px; flex: none; padding: 0; font-size: 16px; border-radius: 8px; }
+#sidebar .dev-eye[aria-pressed="true"] { background: var(--g-800); }
+#sidebar .dev-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; padding: 5px 8px; border-radius: 8px; }
+.dev-row.main .dev-pick { border-color: var(--g-400); box-shadow: 0 0 0 1px var(--g-400); }
+.dev-row.off .dev-pick { opacity: .5; }
+.dev-pick svg { flex: none; }
+.dev-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.dev-txt b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-txt small { font-size: 11px; color: var(--on-dark-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

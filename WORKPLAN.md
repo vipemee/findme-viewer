@@ -27,8 +27,9 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   "this phone unpaired this desktop", offer to forget the saved key (today: generic "no trace sealed")
 - [x] Key no longer opens the file (phone re-paired with another desktop): same message, clear
   the saved pairing instead of retrying every 30 s
-- [ ] **Several phones** on one account: the viewer keeps one pairing (`{passphrase, sealedPath}`);
-  decide: one key per device (map `sealedPath → passphrase`) and a device picker
+- [x] **Several phones** on one account: one key per phone (keychain format `{v:3, pairings:[…]}`, the old
+  single `{v:2}` is still read), device picker shows "✔ paired / (not paired)", "Pair another phone",
+  "Forget this phone" (Advanced), an unpaired phone no longer leaves the previous trace on screen. e2e covers it.
 - [x] Linux `safeStorage`: when the backend is `basic_text` (no keyring) the key would be stored
   weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
 - [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
@@ -102,6 +103,15 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [ ] Keep AGENTS.md in sync after each item above (it is gitignored: it is local guidance only)
 
 ## Done (reference)
+
+- [x] Several phones on the map at once (2026-12-08): a "Phones" list (sidebar) with an eye to show/hide each phone
+  and click-to-select; the selected phone keeps the full detail (← → stepping, raw/filtered, phases), the others
+  are extra layers (filtered trace, honouring the date range). Each phone has its own animal AND colour
+  (frog green, toad amber, tadpole blue, tree frog purple; `DEVICE_STYLES` in `src/main.js`), assigned by the
+  phone's rank among the paired folders. "Fit" covers every visible phone. e2e covers it
+  (`E2E_SHOT=<png> npm run test:e2e` also saves a screenshot of the two-phone view).
+  Open: overlays show only the filtered trace (no raw/phases for non-selected phones); the look follows the
+  sorted order, so pairing a new phone can change an existing phone's animal (persist the choice if it matters).
 
 - [x] "Pond" redesign after `hopmap/HOPMAP-ICON-CONCEPT.html` (2026-12-08): design tokens in `public/style.css`
   (frog green / lily-pad / water blue), new icon (`electron/icon.svg` → `icon.png`, `icon.ico`, `public/icon.*`,

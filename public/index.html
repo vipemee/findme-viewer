@@ -46,6 +46,12 @@
       <p id="pairHint" class="warn-box" hidden>⚠ This desktop is not paired with your phone yet. If you lose your phone, you won’t be able to see where it is from here. Pair it now, while you still have it.</p>
       <span id="davStatus" class="status" role="status" aria-live="polite"></span>
 
+      <div id="devicesSection" hidden>
+        <h2>Phones</h2>
+        <ul id="deviceList" class="dev-list"></ul>
+        <p class="hint">The eye shows or hides a phone on the map. Click a phone to select it: its details, ← → stepping and phases appear on the right.</p>
+      </div>
+
       <div id="foldersSection" hidden>
         <h2>Folders</h2>
         <p class="hint block">Device: <select id="deviceSelect"></select></p>
@@ -61,6 +67,7 @@
 
     <details id="advancedMenu">
       <summary>⚙ Advanced</summary>
+      <p><button id="forgetDeviceBtn" class="mini ghost" hidden title="Remove the key of the selected phone from this computer (other paired phones stay)">🗑 Forget this phone</button></p>
       <p><button id="forgetSecretBtn" class="mini" hidden title="Remove the pairing key and the Murena login saved in the OS keychain">🗑 Forget saved account</button></p>
       <p><button id="advCompareBtn" class="mini">⚖️ Compare phones</button></p>
       <div id="comparePickers" hidden>

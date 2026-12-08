@@ -267,6 +267,15 @@
   var sealedMeta = null;
   var sealedCache = {};
   var paired = null;
+  var pairings = [];
+  var pairingFor = (storePath) => pairings.find((x) => dirOf(x.sealedPath) === storePath) || null;
+  async function savePairings() {
+    if (!window.electronSecret) return;
+    try {
+      await window.electronSecret.set(JSON.stringify({ v: 3, pairings }));
+    } catch (e) {
+    }
+  }
   var followPosition = true;
   var scanData = null;
   var activeStore = null;
@@ -302,6 +311,7 @@
     if (appMode !== "murena" || !paired) return;
     if (!activeStore) activeStore = paired.sealedPath ? dirOf(paired.sealedPath) : null;
     if (activeStore) await showStore(activeStore);
+    await refreshOverlays();
   }
   function makeActionable(el) {
     el.tabIndex = 0;
@@ -378,22 +388,23 @@
     const sel = $("deviceSelect");
     if (!sel || !scanData) return;
     const stores = collectStores(scanData.tree);
-    sel.innerHTML = stores.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("");
+    sel.innerHTML = stores.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}${pairingFor(s) ? "  \u2714 paired" : "  (not paired)"}</option>`).join("");
     if (activeStore && stores.includes(activeStore)) sel.value = activeStore;
   }
   function selectStore(p) {
     activeStore = p;
+    hiddenDevices.delete(p);
     setDevTitle("\u{1F438} " + deviceTitle(p));
     const sel = $("deviceSelect");
     if (sel && [...sel.options].some((o) => o.value === p)) sel.value = p;
-    showStore(p);
+    showStore(p).then(refreshOverlays);
   }
   async function fetchFile(p) {
     const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p));
     if (!r.ok) throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
   }
-  async function openSealed(file, passphrase = paired.passphrase) {
+  async function openSealed(file, passphrase) {
     const hit = sealedCache[file.path];
     if (hit && hit.mtime === file.mtime && hit.passphrase === passphrase) {
       if (hit.error) throw hit.error;
@@ -424,22 +435,29 @@
       setStatus("This desktop is not paired yet: pair it with your phone (\u{1F517}) to read the trace.", "err");
       return;
     }
-    const mine = paired.sealedPath && dirOf(paired.sealedPath) === storePath;
-    if (!file && mine) {
-      setStatus('This phone unpaired this desktop (its keystore.sealed.viewer is gone). Use Advanced > "Forget saved account", then pair again (\u{1F517}).', "err");
+    const pr = pairingFor(storePath);
+    updateDeviceButtons();
+    if (!pr) {
+      if (activeStore === storePath) {
+        clearTrace();
+        sealedSets = null;
+        sealedMeta = null;
+        setDevTitle("\u{1F438} " + deviceTitle(storePath));
+      }
+      setStatus(`${storePath} is a phone this desktop is not paired with. Use \u201CPair another phone\u201D (\u{1F517}) to add it.`, "err");
       return;
     }
     if (!file) {
-      setStatus(`No trace sealed for this desktop in ${storePath}. On that phone: HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D.`, "err");
+      setStatus('This phone unpaired this desktop (its keystore.sealed.viewer is gone). Use Advanced > "Forget this phone", then pair again (\u{1F517}).', "err");
       return;
     }
     let entry;
     setMapBusy(true);
     try {
-      entry = await openSealed(file);
+      entry = await openSealed(file, pr.passphrase);
     } catch (e) {
       const netErr = /HTTP/.test(e.message);
-      setStatus(!mine ? `${storePath} is another device, not paired with this desktop.` : netErr ? `Cannot read the trace of ${storePath}: ${e.message}. Retrying at the next refresh.` : `The saved key no longer opens this phone's trace (it was probably paired with another desktop). Use Advanced > "Forget saved account", then pair again (\u{1F517}). Not retrying until the file changes.`, "err");
+      setStatus(netErr ? `Cannot read the trace of ${storePath}: ${e.message}. Retrying at the next refresh.` : `The saved key no longer opens this phone's trace (it was probably paired with another desktop). Use Advanced > "Forget this phone", then pair again (\u{1F517}). Not retrying until the file changes.`, "err");
       return;
     } finally {
       setMapBusy(false);
@@ -448,17 +466,132 @@
     const changed = sealedSets !== entry.sets;
     sealedMeta = entry.env;
     sealedSets = entry.sets;
+    deviceInfo.set(storePath, { env: entry.env });
     if (changed || !traceLayer) drawTraceSets(sealedSets);
     setDevTitle("\u{1F438} " + deviceTitle(storePath));
     setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
   }
+  var hiddenDevices = /* @__PURE__ */ new Set();
+  var deviceInfo = /* @__PURE__ */ new Map();
+  var overlays = /* @__PURE__ */ new Map();
+  function baseLabel(dir) {
+    const d = deviceInfo.get(dir)?.env?.device;
+    const model = d && [d.manufacturer, d.model].filter(Boolean).join(" ");
+    return model || dir.split("/").pop() || dir;
+  }
+  function deviceLabel(dir) {
+    const b = baseLabel(dir);
+    const dup = pairings.some((x) => dirOf(x.sealedPath) !== dir && baseLabel(dirOf(x.sealedPath)) === b);
+    return dup ? b + " \xB7 " + (dir.split("/").pop() || "").slice(0, 4) : b;
+  }
+  var mainHidden = () => appMode === "murena" && !!activeStore && hiddenDevices.has(activeStore);
+  function removeOverlay(dir) {
+    const o = overlays.get(dir);
+    if (o && map.hasLayer(o.layer)) map.removeLayer(o.layer);
+    overlays.delete(dir);
+  }
+  function clearOverlays() {
+    for (const d of [...overlays.keys()]) removeOverlay(d);
+  }
+  function drawOverlay(dir, sets) {
+    const old = overlays.get(dir);
+    if (old && map.hasLayer(old.layer)) map.removeLayer(old.layer);
+    const pts = toPtsLocal(applyRange(sets).filtered);
+    const layer = L.layerGroup();
+    if (pts.length) {
+      const st = deviceStyle(dir);
+      addHopTrace(layer, pts, null, st);
+      const last = pts[pts.length - 1];
+      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${fmtTs(last.dts || last.ts)}`).addTo(layer);
+    }
+    overlays.set(dir, { layer, sets, pts });
+    if (appMode === "murena" && !hiddenDevices.has(dir)) layer.addTo(map);
+  }
+  function redrawOverlays() {
+    for (const [dir, o] of [...overlays]) drawOverlay(dir, o.sets);
+  }
+  async function refreshOverlays() {
+    if (appMode !== "murena" || !scanData) return;
+    const dirs = new Set(pairings.map((x) => dirOf(x.sealedPath)));
+    for (const d of [...overlays.keys()]) if (!dirs.has(d) || d === activeStore) removeOverlay(d);
+    for (const pr of pairings) {
+      const dir = dirOf(pr.sealedPath);
+      if (dir === activeStore) continue;
+      const node = findNode(scanData.tree, dir);
+      const file = node && findFile(node, SEALED_NAME);
+      if (!file) {
+        removeOverlay(dir);
+        continue;
+      }
+      try {
+        const entry = await openSealed(file, pr.passphrase);
+        if (appMode !== "murena" || dir === activeStore) continue;
+        deviceInfo.set(dir, { env: entry.env });
+        if (!overlays.has(dir) || overlays.get(dir).sets !== entry.sets) drawOverlay(dir, entry.sets);
+      } catch (e) {
+      }
+    }
+    applyVisibility();
+  }
+  function applyVisibility() {
+    for (const [dir, o] of overlays) {
+      const show = appMode === "murena" && !hiddenDevices.has(dir);
+      if (show && !map.hasLayer(o.layer)) o.layer.addTo(map);
+      if (!show && map.hasLayer(o.layer)) map.removeLayer(o.layer);
+    }
+    syncModeLayers();
+    for (const l of [stepMarker, selCircle]) {
+      if (!l) continue;
+      if (mainHidden() && map.hasLayer(l)) map.removeLayer(l);
+      else if (!mainHidden() && !map.hasLayer(l)) l.addTo(map);
+    }
+    renderDeviceList();
+  }
+  function setDeviceVisible(dir, on) {
+    if (on) hiddenDevices.delete(dir);
+    else hiddenDevices.add(dir);
+    applyVisibility();
+  }
+  function renderDeviceList() {
+    const sec = $("devicesSection"), host = $("deviceList");
+    if (!sec || !host) return;
+    sec.hidden = !pairings.length;
+    const when = (iso) => {
+      const d = new Date(iso);
+      return isNaN(d) ? "" : d.toLocaleString(void 0, { hour12: false, dateStyle: "short", timeStyle: "short" });
+    };
+    host.innerHTML = pairings.map((x) => dirOf(x.sealedPath)).sort().map((dir) => {
+      const st = deviceStyle(dir);
+      const env = deviceInfo.get(dir)?.env;
+      const hidden = hiddenDevices.has(dir);
+      const main = dir === activeStore;
+      const label = deviceLabel(dir);
+      const sub = [main ? "selected" : "", st.name, env && env.exportedAt ? "as of " + when(env.exportedAt) : ""].filter(Boolean).join(" \xB7 ");
+      return `<li class="dev-row${hidden ? " off" : ""}${main ? " main" : ""}" data-dir="${escHtml(dir)}">
+      <button class="dev-eye" aria-pressed="${!hidden}" title="${hidden ? "Show" : "Hide"} on the map" aria-label="${hidden ? "Show" : "Hide"} ${escHtml(label)} on the map">${hidden ? "\u{1F648}" : "\u{1F441}"}</button>
+      <button class="dev-pick" title="Select this phone: details, \u2190 \u2192 stepping, phases">${frogSvg(st, 30, 27)}<span class="dev-txt"><b>${escHtml(label)}</b><small>${escHtml(sub)}</small></span></button>
+    </li>`;
+    }).join("");
+  }
+  $("deviceList").onclick = (e) => {
+    const li = e.target.closest(".dev-row");
+    if (!li) return;
+    const dir = li.dataset.dir;
+    if (e.target.closest(".dev-eye")) setDeviceVisible(dir, hiddenDevices.has(dir));
+    else if (e.target.closest(".dev-pick")) selectStore(dir);
+  };
   function setMapBusy(on) {
     const el = $("mapBusy");
     if (el) el.hidden = !on;
   }
   $("fitBtn").onclick = () => {
-    const pts = viewMode === "raw" && rawPtsArr.length ? rawPtsArr : filteredPtsArr;
-    if (pts.length) map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])).pad(0.2));
+    const b = L.latLngBounds([]);
+    const add = (pts) => {
+      for (const p of pts) b.extend([p.lat, p.lon]);
+    };
+    if (!mainHidden()) add(viewMode === "raw" && rawPtsArr.length ? rawPtsArr : filteredPtsArr);
+    for (const [dir, o] of overlays) if (!hiddenDevices.has(dir)) add(o.pts);
+    if (b.isValid()) map.fitBounds(b.pad(0.2));
   };
   function findNode(node, p) {
     if (node.path === p) return node;
@@ -481,15 +614,48 @@
   var rawNavPts = [];
   var provGroups = /* @__PURE__ */ new Map();
   var rawIdxOf = /* @__PURE__ */ new Map();
-  var HOP = { arc: "#2e8b57", pad: "#5fae7a", padEdge: "#1d6b42" };
-  function frogIcon(fill = "#3cb371", stroke = "#1d6b42") {
-    const html = `<svg width="36" height="32" viewBox="-18 -14 36 32" aria-hidden="true">
-    <ellipse cx="0" cy="4" rx="14" ry="9" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
-    <circle cx="-7" cy="-6" r="5" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
-    <circle cx="7" cy="-6" r="5" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
-    <circle cx="-7" cy="-7" r="2" fill="#fff"/><circle cx="7" cy="-7" r="2" fill="#fff"/>
-    <circle cx="-7" cy="-7" r="1" fill="#111"/><circle cx="7" cy="-7" r="1" fill="#111"/></svg>`;
-    return L.divIcon({ className: "frog-icon", html, iconSize: [36, 32], iconAnchor: [18, 24], popupAnchor: [0, -22] });
+  var DEVICE_STYLES = [
+    { kind: "frog", name: "Frog", fill: "#3cb371", stroke: "#1d6b42", arc: "#2e8b57", pad: "#5fae7a" },
+    { kind: "toad", name: "Toad", fill: "#d99a2b", stroke: "#8a5a07", arc: "#b9770e", pad: "#e3b95f" },
+    { kind: "tadpole", name: "Tadpole", fill: "#4a90c2", stroke: "#1f5f8b", arc: "#2b6a96", pad: "#82b6da" },
+    { kind: "treefrog", name: "Tree frog", fill: "#b565d9", stroke: "#6d2f8c", arc: "#8e44ad", pad: "#cb96e2" }
+  ];
+  var REPLAY_STYLE = { kind: "frog", fill: "#f2b705", stroke: "#a87b00" };
+  function deviceStyle(dir) {
+    const dirs = pairings.map((x) => dirOf(x.sealedPath)).sort();
+    const i = dirs.indexOf(dir);
+    return DEVICE_STYLES[(i < 0 ? 0 : i) % DEVICE_STYLES.length];
+  }
+  function frogShapes(kind, f, st) {
+    const eye = (x, y, r, pr) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#fff"/><circle cx="${x}" cy="${y}" r="${pr}" fill="#111"/>`;
+    if (kind === "toad") {
+      return `<ellipse cx="0" cy="5" rx="16" ry="9" fill="${f}" stroke="${st}" stroke-width="2"/>
+      <circle cx="-9" cy="-2" r="4.5" fill="${f}" stroke="${st}" stroke-width="2"/><circle cx="9" cy="-2" r="4.5" fill="${f}" stroke="${st}" stroke-width="2"/>
+      ${eye(-9, -3, 2, 1)}${eye(9, -3, 2, 1)}
+      <circle cx="-5" cy="6" r="1.8" fill="${st}" opacity=".55"/><circle cx="4" cy="8" r="1.8" fill="${st}" opacity=".55"/><circle cx="-11" cy="9" r="1.5" fill="${st}" opacity=".55"/><circle cx="10" cy="5" r="1.5" fill="${st}" opacity=".55"/>`;
+    }
+    if (kind === "tadpole") {
+      return `<path d="M2 4 Q6 -3 9 4 T 15 4" fill="none" stroke="${st}" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M2 4 Q6 -3 9 4 T 15 4" fill="none" stroke="${f}" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="-6" cy="3" r="10" fill="${f}" stroke="${st}" stroke-width="2"/>
+      ${eye(-10, -1, 2.8, 1.2)}${eye(-2, -1, 2.8, 1.2)}`;
+    }
+    if (kind === "treefrog") {
+      return `<ellipse cx="0" cy="5" rx="11" ry="8" fill="${f}" stroke="${st}" stroke-width="2"/>
+      <circle cx="-6" cy="-5" r="6" fill="${f}" stroke="${st}" stroke-width="2"/><circle cx="6" cy="-5" r="6" fill="${f}" stroke="${st}" stroke-width="2"/>
+      ${eye(-6, -5, 3.2, 1.7)}${eye(6, -5, 3.2, 1.7)}
+      <circle cx="-13" cy="12" r="2.6" fill="#fff" fill-opacity=".85" stroke="${st}" stroke-width="1.4"/><circle cx="13" cy="12" r="2.6" fill="#fff" fill-opacity=".85" stroke="${st}" stroke-width="1.4"/>
+      <circle cx="-7" cy="14.5" r="2.2" fill="#fff" fill-opacity=".85" stroke="${st}" stroke-width="1.4"/><circle cx="7" cy="14.5" r="2.2" fill="#fff" fill-opacity=".85" stroke="${st}" stroke-width="1.4"/>`;
+    }
+    return `<ellipse cx="0" cy="4" rx="14" ry="9" fill="${f}" stroke="${st}" stroke-width="2"/>
+    <circle cx="-7" cy="-6" r="5" fill="${f}" stroke="${st}" stroke-width="2"/><circle cx="7" cy="-6" r="5" fill="${f}" stroke="${st}" stroke-width="2"/>
+    ${eye(-7, -7, 2, 1)}${eye(7, -7, 2, 1)}`;
+  }
+  function frogSvg(style, w = 36, h = 32) {
+    return `<svg width="${w}" height="${h}" viewBox="-18 -14 36 32" aria-hidden="true">${frogShapes(style.kind, style.fill, style.stroke)}</svg>`;
+  }
+  function frogIcon(style = DEVICE_STYLES[0]) {
+    return L.divIcon({ className: "frog-icon", html: frogSvg(style), iconSize: [36, 32], iconAnchor: [18, 24], popupAnchor: [0, -22] });
   }
   function setFrogHop(marker, on) {
     const el = marker && marker.getElement && marker.getElement();
@@ -514,7 +680,7 @@
     }
     return out;
   }
-  function addHopTrace(layer, pts, onPadClick) {
+  function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0]) {
     const n = pts.length;
     const BUCKETS = 6;
     const samples = n > 3e3 ? 4 : 10;
@@ -526,7 +692,7 @@
     buckets.forEach((lines, b) => {
       if (!lines.length) return;
       L.polyline(lines, {
-        color: HOP.arc,
+        color: style.arc,
         weight: 3,
         dashArray: "2 7",
         lineCap: "round",
@@ -539,9 +705,9 @@
       const fade = n > 1 ? i / (n - 1) : 1;
       const pad = L.circleMarker([p.lat, p.lon], {
         radius,
-        color: HOP.padEdge,
+        color: style.stroke,
         weight: 1,
-        fillColor: HOP.pad,
+        fillColor: style.pad,
         fillOpacity: 0.35 + 0.65 * fade,
         opacity: 0.4 + 0.6 * fade
       }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] });
@@ -605,7 +771,7 @@
     const seek = $("seek");
     seek.max = String(pts.length - 1);
     seek.value = "0";
-    const marker = L.marker([pts[0].lat, pts[0].lon], { icon: frogIcon("#f2b705", "#a87b00"), keyboard: false, zIndexOffset: 500 });
+    const marker = L.marker([pts[0].lat, pts[0].lon], { icon: frogIcon(REPLAY_STYLE), keyboard: false, zIndexOffset: 500 });
     marker.addTo(map);
     replay = { pts, marker, raf: null, playing: false, pos: 0 };
     updateReplayLabel();
@@ -926,13 +1092,14 @@ ${rBlocks.join(",\n")}
   function syncModeLayers() {
     if (!map) return;
     const showFiltered = viewMode === "filtered";
+    const shown = !mainHidden();
     if (traceLayer) {
-      if (showFiltered && !map.hasLayer(traceLayer)) traceLayer.addTo(map);
-      if (!showFiltered && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
+      if (showFiltered && shown && !map.hasLayer(traceLayer)) traceLayer.addTo(map);
+      if ((!showFiltered || !shown) && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
     }
     if (rawLayerRef) {
-      if (!showFiltered && !map.hasLayer(rawLayerRef)) rawLayerRef.addTo(map);
-      if (showFiltered && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
+      if (!showFiltered && shown && !map.hasLayer(rawLayerRef)) rawLayerRef.addTo(map);
+      if ((showFiltered || !shown) && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
     }
     applyRejectedLayer();
   }
@@ -948,7 +1115,7 @@ ${rBlocks.join(",\n")}
   function applyRejectedLayer() {
     const layer = window._rejectedLayer;
     if (!layer || !map) return;
-    if (viewMode === "raw" && rejectedOn) {
+    if (viewMode === "raw" && rejectedOn && !mainHidden()) {
       if (!map.hasLayer(layer)) layer.addTo(map);
     } else if (map.hasLayer(layer)) map.removeLayer(layer);
   }
@@ -1049,6 +1216,7 @@ ${rBlocks.join(",\n")}
       updateFollowBtn();
       drawTraceSets(lastSets);
     }
+    redrawOverlays();
   }
   $("rangeFrom").onchange = () => {
     const v = $("rangeFrom").value;
@@ -1106,12 +1274,13 @@ ${rBlocks.join(",\n")}
     const filteredLayer = L.layerGroup();
     if (filteredPts.length) {
       const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
-      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i));
+      const st = appMode === "murena" && activeStore ? deviceStyle(activeStore) : DEVICE_STYLES[0];
+      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st);
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
-      const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(filteredLayer);
+      const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
       marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
-      if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
+      if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
         map.setView([last.lat, last.lon], zoom);
@@ -1245,6 +1414,7 @@ ${rBlocks.join(",\n")}
     if (!ti || !tm || !vi || !vm) return;
     const show = (mode) => {
       clearTrace();
+      clearOverlays();
       appMode = mode;
       ti.classList.toggle("on", mode === "import");
       tm.classList.toggle("on", mode === "murena");
@@ -1899,12 +2069,18 @@ ${rBlocks.join(",\n")}
     const f = $("foldersSection");
     if (f) f.hidden = true;
   }
+  function updateDeviceButtons() {
+    const b = $("forgetDeviceBtn");
+    if (b) b.hidden = !(activeStore && pairingFor(activeStore));
+  }
   function updatePairHint() {
     const h = $("pairHint");
     if (h) h.hidden = !!paired;
     updateEmptyState();
+    updateDeviceButtons();
+    renderDeviceList();
     const b = $("pairBtn");
-    if (b) b.textContent = paired ? "\u{1F517} Pair again (or another phone)" : "\u{1F517} Pair this desktop with my phone";
+    if (b) b.textContent = paired ? "\u{1F517} Pair another phone" : "\u{1F517} Pair this desktop with my phone";
   }
   function updateForgetBtn() {
     const b = $("forgetSecretBtn");
@@ -2155,15 +2331,11 @@ ${rBlocks.join(",\n")}
   }
   async function completePairing(pr, file) {
     paired = { passphrase: pr.passphrase, sealedPath: file.path };
+    pairings = pairings.filter((x) => dirOf(x.sealedPath) !== dirOf(file.path)).concat(paired);
     clearInterval(pr.timer);
     pairing = null;
     pr.passphrase = null;
-    if (window.electronSecret) {
-      try {
-        await window.electronSecret.set(JSON.stringify({ v: 2, ...paired }));
-      } catch (e) {
-      }
-    }
+    await savePairings();
     updateForgetBtn();
     sealedSets = null;
     activeStore = dirOf(file.path);
@@ -2171,14 +2343,14 @@ ${rBlocks.join(",\n")}
     renderDoneStep();
   }
   function parseSavedPairing(value) {
+    const ok = (x) => x && typeof x.passphrase === "string" && typeof x.sealedPath === "string";
     try {
       const j = JSON.parse(value);
-      if (j && j.v === 2 && typeof j.passphrase === "string" && typeof j.sealedPath === "string") {
-        return { passphrase: j.passphrase, sealedPath: j.sealedPath };
-      }
+      if (j && j.v === 3 && Array.isArray(j.pairings)) return j.pairings.filter(ok).map((x) => ({ passphrase: x.passphrase, sealedPath: x.sealedPath }));
+      if (j && j.v === 2 && ok(j)) return [{ passphrase: j.passphrase, sealedPath: j.sealedPath }];
     } catch (e) {
     }
-    return null;
+    return [];
   }
   var lastFocus = null;
   function focusModal() {
@@ -2245,7 +2417,10 @@ ${rBlocks.join(",\n")}
     if (window.electronSecret) {
       try {
         const r = await window.electronSecret.get();
-        if (r && r.available && r.value) paired = parseSavedPairing(r.value);
+        if (r && r.available && r.value) {
+          pairings = parseSavedPairing(r.value);
+          paired = pairings[pairings.length - 1] || null;
+        }
       } catch (e) {
       }
     }
@@ -2264,6 +2439,29 @@ ${rBlocks.join(",\n")}
     updateForgetBtn();
     if (!connected) await refreshScan();
   }
+  $("forgetDeviceBtn").onclick = async () => {
+    if (!activeStore) return;
+    const dir = activeStore;
+    pairings = pairings.filter((x) => dirOf(x.sealedPath) !== dir);
+    removeOverlay(dir);
+    hiddenDevices.delete(dir);
+    deviceInfo.delete(dir);
+    if (paired && dirOf(paired.sealedPath) === dir) paired = pairings[pairings.length - 1] || null;
+    for (const k of Object.keys(sealedCache)) if (dirOf(k) === dir) delete sealedCache[k];
+    if (window.electronSecret) {
+      if (pairings.length) await savePairings();
+      else await window.electronSecret.clear().catch(() => {
+      });
+    }
+    clearTrace();
+    sealedSets = null;
+    sealedMeta = null;
+    activeStore = paired ? dirOf(paired.sealedPath) : null;
+    updatePairHint();
+    updateForgetBtn();
+    await refreshScan();
+    setStatus("Key of this phone removed from this computer.", "ok");
+  };
   $("forgetSecretBtn").onclick = async () => {
     stopPairing();
     if (window.electronSecret) await window.electronSecret.clear().catch(() => {
@@ -2273,6 +2471,10 @@ ${rBlocks.join(",\n")}
     await apiFetch("/api/webdav/logout").catch(() => {
     });
     paired = null;
+    pairings = [];
+    clearOverlays();
+    hiddenDevices.clear();
+    deviceInfo.clear();
     davConnected = false;
     lastDavCreds = null;
     sealedSets = null;

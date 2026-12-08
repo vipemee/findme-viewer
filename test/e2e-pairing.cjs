@@ -250,6 +250,59 @@ async function run() {
   await waitFor(`document.getElementById('rangeInfo').hidden`, 'date range reset');
   ok('date range filter: 2 of 5 points, then All');
 
+  // Second phone on the same account: its own key, both stay paired.
+  const selectDevice = (v) => js(`(() => { const e = document.getElementById('deviceSelect'); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change')); })()`);
+  const status = () => js(`document.getElementById('davStatus').textContent`);
+  const s3 = await beginPairing();
+  const second = await phoneResponse(s3);
+  await waitFor(`!!document.getElementById('pairSas')`, 'second phone SAS');
+  putFile('HopMap/solo/phone2/keystore.sealed.viewer', await seal(trace(4), Pair.passphraseOf(second.P)));
+  await waitFor(`/Paired/.test(document.getElementById('pairModalBody').textContent)`, 'second phone paired', 90000);
+  await js(`document.getElementById('pairModalClose').click()`);
+  await waitFor(`document.getElementById('pairModal').hidden && /Trace 4 pt/.test(document.getElementById('davStatus').textContent)`, 'second phone trace shown');
+  await selectDevice('HopMap/solo/mydevice');
+  await waitFor(`/Trace 5 pt/.test(document.getElementById('davStatus').textContent)`, 'first phone still opens');
+  await selectDevice('HopMap/solo/aaaa-other');
+  await waitFor(`/not paired with/.test(document.getElementById('davStatus').textContent)`, 'unpaired phone message');
+  ok('several phones: second pairing keeps the first, an unpaired phone is not shown');
+
+  // Both keys survive a reload (v3 keychain format).
+  win.webContents.reload();
+  await new Promise((r) => win.webContents.once('did-finish-load', r));
+  await waitFor(`/Trace 4 pt/.test((document.getElementById('davStatus')||{}).textContent)`, 'latest phone after reload');
+  await selectDevice('HopMap/solo/mydevice');
+  await waitFor(`/Trace 5 pt/.test(document.getElementById('davStatus').textContent)`, 'first phone after reload');
+  ok('several phones: both keys reopened after a reload');
+
+  // Both phones on the map at once, each with its own animal; the eye hides one or the other.
+  const frogs = () => js(`document.querySelectorAll('.frog-icon').length`);
+  await waitFor(`document.querySelectorAll('.dev-row').length === 2`, 'two phones listed');
+  await waitFor(`document.querySelectorAll('.frog-icon').length === 2`, 'both phones drawn');
+  const designs = await js(`[...document.querySelectorAll('.frog-icon svg')].map((e) => e.innerHTML)`);
+  if (designs.length !== 2 || designs[0] === designs[1]) throw new Error('the two phones have the same marker design');
+  const eye = (dir) => js(`document.querySelector('.dev-row[data-dir="${dir}"] .dev-eye').click()`);
+  await eye('HopMap/solo/phone2');
+  await waitFor(`document.querySelectorAll('.frog-icon').length === 1`, 'phone2 hidden');
+  await eye('HopMap/solo/mydevice');
+  await waitFor(`document.querySelectorAll('.frog-icon').length === 0`, 'both hidden');
+  await eye('HopMap/solo/phone2');
+  await eye('HopMap/solo/mydevice');
+  await waitFor(`document.querySelectorAll('.frog-icon').length === 2`, 'both shown again');
+  if (process.env.E2E_SHOT) { // optional: screenshot of the two-phone view
+    win.setSize(1400, 850); win.showInactive();
+    await new Promise((r) => setTimeout(r, 2500));
+    fs.writeFileSync(process.env.E2E_SHOT, (await win.webContents.capturePage()).toPNG());
+  }
+  ok('several phones: both on the map with different animals, hide/show per phone');
+
+  // Forget one phone: the other stays paired.
+  await selectDevice('HopMap/solo/phone2');
+  await waitFor(`/Trace 4 pt/.test(document.getElementById('davStatus').textContent)`, 'phone2 selected');
+  await js(`document.getElementById('forgetDeviceBtn').click()`);
+  await waitFor(`/Key of this phone removed/.test(document.getElementById('davStatus').textContent)`, 'forget this phone');
+  await waitFor(`/Trace 5 pt/.test(document.getElementById('davStatus').textContent)`, 'back on the first phone');
+  ok('several phones: "Forget this phone" removes one key only');
+
   // Phone re-paired with another desktop: the copy is sealed with a different key.
   putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(3), 'another-desktop-key'));
   await js(`document.getElementById('refreshBtn').click()`);
