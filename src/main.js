@@ -355,6 +355,7 @@ function updateEmptyState() {
 }
 
 function clearTrace() {
+  lastSets = null;
   stopReplay();
   rejectedCauseMap.clear();
   activePhase = -1;
@@ -837,8 +838,67 @@ function drawFeatures(features) {
  * A Leaflet layer control (top right) toggles each. The GeoJSON text view shows both.
  */
 
-function drawTraceSets(sets) {
-  clearTrace();
+/* Date range (time filter over the displayed trace): null = open end. Applies to the sealed trace and
+ * imported backups (drawTraceSets); a plain GeoJSON import is always shown whole. */
+let rangeFrom = null, rangeTo = null;
+let lastSets = null;      // unfiltered sets of the current display, to redraw when the range changes
+
+function ptTime(f) {
+  const raw = f.properties?.timestamp;
+  return typeof raw === 'number' ? raw : Date.parse(raw || '');
+}
+
+function applyRange(sets) {
+  if (rangeFrom == null && rangeTo == null) return sets;
+  const keep = (f) => {
+    const t = ptTime(f);
+    return Number.isFinite(t) && (rangeFrom == null || t >= rangeFrom) && (rangeTo == null || t <= rangeTo);
+  };
+  return { filtered: sets.filtered.filter(keep), raw: (sets.raw || []).filter(keep) };
+}
+
+const toLocalInput = (ms) => {
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+};
+
+function lastTraceTime() {
+  const f = lastSets && lastSets.filtered;
+  const t = f && f.length ? Math.max(...f.map(ptTime).filter(Number.isFinite)) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+
+function setRange(from, to) {
+  rangeFrom = from; rangeTo = to;
+  $('rangeFrom').value = from == null ? '' : toLocalInput(from);
+  $('rangeTo').value = to == null ? '' : toLocalInput(to);
+  const span = from != null && to == null && lastTraceTime() != null ? lastTraceTime() - from : null;
+  $('range1h').classList.toggle('on', span === 3600000);
+  $('range24h').classList.toggle('on', span === 86400000);
+  $('rangeAll').classList.toggle('on', from == null && to == null);
+  if (lastSets) {
+    followPosition = false; updateFollowBtn(); // show the whole selected range, not the last point
+    drawTraceSets(lastSets);
+  }
+}
+
+$('rangeFrom').onchange = () => { const v = $('rangeFrom').value; setRange(v ? new Date(v).getTime() : null, rangeTo); };
+$('rangeTo').onchange = () => { const v = $('rangeTo').value; setRange(rangeFrom, v ? new Date(v).getTime() : null); };
+$('range1h').onclick = () => { const t = lastTraceTime(); if (t != null) setRange(t - 3600000, null); };
+$('range24h').onclick = () => { const t = lastTraceTime(); if (t != null) setRange(t - 86400000, null); };
+$('rangeAll').onclick = () => setRange(null, null);
+
+function drawTraceSets(allSets) {
+  const sets = applyRange(allSets);
+  const ri = $('rangeInfo');
+  if (ri) {
+    const active = rangeFrom != null || rangeTo != null;
+    ri.hidden = !active;
+    if (active) ri.textContent = `${sets.filtered.length} of ${allSets.filtered.length} trace point(s) in this range` +
+      (sets.filtered.length ? '' : ': nothing here, widen the range or press All');
+  }
+  clearTrace();       // also drops lastSets (Forget / mode switch must not keep a trace around)
+  lastSets = allSets;
   showFolders(); // a trace is displayed (paired/unlocked) → the folder section is relevant
   filteredPtsArr = toPtsLocal(sets.filtered);
   rawPtsArr = toPtsLocal(sets.raw || []);

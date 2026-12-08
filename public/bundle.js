@@ -9,8 +9,7 @@
   async function unsealKeystore(sealedBytes, passphrase) {
     const buf = toU8(sealedBytes);
     const magic = new TextDecoder().decode(buf.slice(0, 8));
-    if (magic !== MAGIC)
-      throw new Error("Unknown sealed file format");
+    if (magic !== MAGIC) throw new Error("Unknown sealed file format");
     const salt = buf.slice(8, 24);
     const iv = buf.slice(24, 36);
     const ciphertext = buf.slice(36);
@@ -59,8 +58,7 @@
   var A24 = 121665n;
   function leToInt(b) {
     let v = 0n;
-    for (let i = 31; i >= 0; i--)
-      v = v << 8n | BigInt(b[i]);
+    for (let i = 31; i >= 0; i--) v = v << 8n | BigInt(b[i]);
     return v;
   }
   function intToLe(v) {
@@ -74,8 +72,7 @@
   function modPow(base, exp, m) {
     let result = 1n, b = base % m, e = exp;
     while (e > 0n) {
-      if (e & 1n)
-        result = result * b % m;
+      if (e & 1n) result = result * b % m;
       b = b * b % m;
       e >>= 1n;
     }
@@ -87,8 +84,7 @@
     return [a ^ t, b ^ t];
   }
   function ladder(kBytes, uBytes) {
-    if (kBytes.length !== 32 || uBytes.length !== 32)
-      throw new Error("X25519: keys must be 32 bytes");
+    if (kBytes.length !== 32 || uBytes.length !== 32) throw new Error("X25519: keys must be 32 bytes");
     const k = new Uint8Array(kBytes);
     k[0] &= 248;
     k[31] &= 127;
@@ -130,8 +126,7 @@
   })();
   function x25519(priv, peerPub) {
     const out = ladder(priv, peerPub);
-    if (out.every((b) => b === 0))
-      throw new Error("X25519: low-order public key refused");
+    if (out.every((b) => b === 0)) throw new Error("X25519: low-order public key refused");
     return out;
   }
   function x25519Public(priv) {
@@ -151,8 +146,7 @@
   }
   function b64(b) {
     let s = "";
-    for (const x of b)
-      s += String.fromCharCode(x);
+    for (const x of b) s += String.fromCharCode(x);
     return btoa(s);
   }
   function unb64(s) {
@@ -193,11 +187,8 @@
     return sess;
   }
   function wipeSession(sess) {
-    if (!sess)
-      return;
-    for (const k of ["vkPriv", "s"])
-      if (sess[k])
-        sess[k].fill(0);
+    if (!sess) return;
+    for (const k of ["vkPriv", "s"]) if (sess[k]) sess[k].fill(0);
     sess.qr = "";
   }
   function responsePath(root, sess) {
@@ -226,8 +217,7 @@
     return b64u(p);
   }
   async function openResponse(sess, resp, subtle = globalThis.crypto.subtle) {
-    if (!resp || resp.v !== 2)
-      throw new Error("Pairing failed: the phone answered with an unsupported version. Update both apps and try again.");
+    if (!resp || resp.v !== 2) throw new Error("Pairing failed: the phone answered with an unsupported version. Update both apps and try again.");
     let pk, nonce, ct;
     try {
       pk = unb64(resp.pk);
@@ -268,8 +258,7 @@
   });
   function updateFollowBtn() {
     const b = $("followBtn");
-    if (b)
-      b.classList.toggle("on", followPosition);
+    if (b) b.classList.toggle("on", followPosition);
   }
   var DAV_ROOT = "HopMap";
   var SEALED_NAME = VIEWER_SEALED_NAME;
@@ -292,18 +281,15 @@
       renderDeviceSelect();
       hideFolders();
       updatePairHint();
-      if (!paired)
-        setStatus("", "");
+      if (!paired) setStatus("", "");
       return;
     }
     let j;
     try {
       const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(DAV_ROOT));
       j = await r.json().catch(() => ({}));
-      if (r.status === 404)
-        j = { root: DAV_ROOT, tree: { name: DAV_ROOT, path: DAV_ROOT, type: "dir", children: [] } };
-      else if (!r.ok)
-        throw new Error(j.error || "HTTP " + r.status);
+      if (r.status === 404) j = { root: DAV_ROOT, tree: { name: DAV_ROOT, path: DAV_ROOT, type: "dir", children: [] } };
+      else if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
     } catch (e) {
       setStatus(`Cannot read your workspace (${e.message}). Retrying at the next refresh.`, "err");
       return;
@@ -313,12 +299,9 @@
     renderTree(scanData.tree);
     renderDeviceSelect();
     updatePairHint();
-    if (appMode !== "murena" || !paired)
-      return;
-    if (!activeStore)
-      activeStore = paired.sealedPath ? dirOf(paired.sealedPath) : null;
-    if (activeStore)
-      await showStore(activeStore);
+    if (appMode !== "murena" || !paired) return;
+    if (!activeStore) activeStore = paired.sealedPath ? dirOf(paired.sealedPath) : null;
+    if (activeStore) await showStore(activeStore);
   }
   function renderTree(node) {
     const el = $("tree");
@@ -347,15 +330,12 @@
       meta.className = "meta";
       meta.textContent = ` ${(node.size / 1024).toFixed(1)} KB \xB7 ${fmtTs(node.mtime)}`;
       label.appendChild(meta);
-      if (node.name === SEALED_NAME)
-        label.insertAdjacentHTML("beforeend", '<span class="badge sealed">sealed for this desktop</span>');
-      else if (/\.bin$/.test(node.name))
-        label.insertAdjacentHTML("beforeend", '<span class="badge enc">MLS</span>');
+      if (node.name === SEALED_NAME) label.insertAdjacentHTML("beforeend", '<span class="badge sealed">sealed for this desktop</span>');
+      else if (/\.bin$/.test(node.name)) label.insertAdjacentHTML("beforeend", '<span class="badge enc">MLS</span>');
     }
     li.appendChild(label);
     if (node.children && node.children.length) {
-      for (const c of node.children)
-        li.appendChild(treeNode(c, depth + 1));
+      for (const c of node.children) li.appendChild(treeNode(c, depth + 1));
     }
     ul.appendChild(li);
     return ul;
@@ -367,55 +347,45 @@
   }
   function setDevTitle(t) {
     const el = $("devTitle");
-    if (!el)
-      return;
+    if (!el) return;
     el.textContent = t || "";
     el.hidden = !t;
   }
   function collectStores(node, out = []) {
     if (node.type === "dir") {
-      if (isStore(node))
-        out.push(node.path);
-      for (const c of node.children || [])
-        collectStores(c, out);
+      if (isStore(node)) out.push(node.path);
+      for (const c of node.children || []) collectStores(c, out);
     }
     return out;
   }
   function collectSealed(node, out = []) {
-    if (node.type === "file" && node.name === SEALED_NAME)
-      out.push(node);
-    for (const c of node.children || [])
-      collectSealed(c, out);
+    if (node.type === "file" && node.name === SEALED_NAME) out.push(node);
+    for (const c of node.children || []) collectSealed(c, out);
     return out;
   }
   function renderDeviceSelect() {
     const sel = $("deviceSelect");
-    if (!sel || !scanData)
-      return;
+    if (!sel || !scanData) return;
     const stores = collectStores(scanData.tree);
     sel.innerHTML = stores.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("");
-    if (activeStore && stores.includes(activeStore))
-      sel.value = activeStore;
+    if (activeStore && stores.includes(activeStore)) sel.value = activeStore;
   }
   function selectStore(p) {
     activeStore = p;
     setDevTitle("\u{1F438} " + deviceTitle(p));
     const sel = $("deviceSelect");
-    if (sel && [...sel.options].some((o) => o.value === p))
-      sel.value = p;
+    if (sel && [...sel.options].some((o) => o.value === p)) sel.value = p;
     showStore(p);
   }
   async function fetchFile(p) {
     const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p));
-    if (!r.ok)
-      throw new Error(p + " \u2192 HTTP " + r.status);
+    if (!r.ok) throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
   }
   async function openSealed(file, passphrase = paired.passphrase) {
     const hit = sealedCache[file.path];
     if (hit && hit.mtime === file.mtime && hit.passphrase === passphrase) {
-      if (hit.error)
-        throw hit.error;
+      if (hit.error) throw hit.error;
       return hit;
     }
     try {
@@ -424,8 +394,7 @@
       sealedCache[file.path] = entry;
       return entry;
     } catch (e) {
-      if (!/HTTP/.test(e.message))
-        sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
+      if (!/HTTP/.test(e.message)) sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
       throw e;
     }
   }
@@ -436,11 +405,9 @@
     return `trace as of ${at}` + (ageH > 6 ? ` \u26A0 ${Math.round(ageH)} h old: the phone has not re-sealed recently` : "");
   }
   async function showStore(storePath) {
-    if (!scanData)
-      return;
+    if (!scanData) return;
     const storeNode = findNode(scanData.tree, storePath);
-    if (!storeNode)
-      return;
+    if (!storeNode) return;
     const file = findFile(storeNode, SEALED_NAME);
     if (!paired) {
       setStatus("This desktop is not paired yet: pair it with your phone (\u{1F517}) to read the trace.", "err");
@@ -466,33 +433,27 @@
     } finally {
       setMapBusy(false);
     }
-    if (activeStore !== storePath || appMode !== "murena")
-      return;
+    if (activeStore !== storePath || appMode !== "murena") return;
     const changed = sealedSets !== entry.sets;
     sealedMeta = entry.env;
     sealedSets = entry.sets;
-    if (changed || !traceLayer)
-      drawTraceSets(sealedSets);
+    if (changed || !traceLayer) drawTraceSets(sealedSets);
     setDevTitle("\u{1F438} " + deviceTitle(storePath));
     setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
   }
   function setMapBusy(on) {
     const el = $("mapBusy");
-    if (el)
-      el.hidden = !on;
+    if (el) el.hidden = !on;
   }
   $("fitBtn").onclick = () => {
     const pts = viewMode === "raw" && rawPtsArr.length ? rawPtsArr : filteredPtsArr;
-    if (pts.length)
-      map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])).pad(0.2));
+    if (pts.length) map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])).pad(0.2));
   };
   function findNode(node, p) {
-    if (node.path === p)
-      return node;
+    if (node.path === p) return node;
     for (const c of node.children || []) {
       const r = findNode(c, p);
-      if (r)
-        return r;
+      if (r) return r;
     }
     return null;
   }
@@ -521,15 +482,13 @@
   }
   function setFrogHop(marker, on) {
     const el = marker && marker.getElement && marker.getElement();
-    if (el)
-      el.classList.toggle("hop", !!on);
+    if (el) el.classList.toggle("hop", !!on);
   }
   function hopArc(a, b, n) {
     const k = Math.cos((a[0] + b[0]) / 2 * Math.PI / 180) || 1;
     const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
     const len = Math.hypot(dx, dy);
-    if (len === 0)
-      return [a, b];
+    if (len === 0) return [a, b];
     let px = -dy / len, py = dx / len;
     if (py < 0 || py === 0 && px < 0) {
       px = -px;
@@ -554,8 +513,7 @@
       buckets[age].push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
     }
     buckets.forEach((lines, b) => {
-      if (!lines.length)
-        return;
+      if (!lines.length) return;
       L.polyline(lines, {
         color: HOP.arc,
         weight: 3,
@@ -576,17 +534,16 @@
         fillOpacity: 0.35 + 0.65 * fade,
         opacity: 0.4 + 0.6 * fade
       }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] });
-      if (onPadClick)
-        pad.on("click", () => onPadClick(i));
+      if (onPadClick) pad.on("click", () => onPadClick(i));
       pad.addTo(layer);
     });
   }
   function updateEmptyState() {
     const el = $("emptyState");
-    if (el)
-      el.hidden = !(appMode === "murena" && !traceLayer && !paired);
+    if (el) el.hidden = !(appMode === "murena" && !traceLayer && !paired);
   }
   function clearTrace() {
+    lastSets = null;
     stopReplay();
     rejectedCauseMap.clear();
     activePhase = -1;
@@ -622,20 +579,17 @@
   }
   var replay = null;
   function stopReplay() {
-    if (replay?.raf)
-      cancelAnimationFrame(replay.raf);
+    if (replay?.raf) cancelAnimationFrame(replay.raf);
     if (replay?.marker) {
       map.removeLayer(replay.marker);
     }
     replay = null;
     const pb = $("playBtn");
-    if (pb)
-      pb.textContent = "\u25B6";
+    if (pb) pb.textContent = "\u25B6";
   }
   function startReplay(pts) {
     stopReplay();
-    if (!pts.length)
-      return;
+    if (!pts.length) return;
     $("replayBar").hidden = false;
     const seek = $("seek");
     seek.max = String(pts.length - 1);
@@ -656,25 +610,21 @@
     };
   }
   function togglePlay() {
-    if (!replay)
-      return;
+    if (!replay) return;
     replay.playing = !replay.playing;
     $("playBtn").textContent = replay.playing ? "\u23F8" : "\u25B6";
     setFrogHop(replay.marker, replay.playing);
     if (replay.playing) {
-      if (replay.pos >= replay.pts.length - 1)
-        replay.pos = 0;
+      if (replay.pos >= replay.pts.length - 1) replay.pos = 0;
       replay.wallStart = performance.now();
       replay.traceStart = replay.pts[Math.floor(replay.pos)].t;
       const step = () => {
-        if (!replay || !replay.playing)
-          return;
+        if (!replay || !replay.playing) return;
         const speed = parseFloat($("speed").value);
         const t = replay.traceStart + (performance.now() - replay.wallStart) * speed;
         const pts = replay.pts;
         let i = 0;
-        while (i < pts.length - 1 && pts[i + 1].t < t)
-          i++;
+        while (i < pts.length - 1 && pts[i + 1].t < t) i++;
         if (i >= pts.length - 1) {
           replay.pos = pts.length - 1;
           replay.playing = false;
@@ -696,8 +646,7 @@
     }
   }
   function drawReplayMarker() {
-    if (!replay)
-      return;
+    if (!replay) return;
     const pts = replay.pts;
     const i = Math.min(pts.length - 1, Math.floor(replay.pos));
     const j = Math.min(pts.length - 1, i + 1);
@@ -707,8 +656,7 @@
     replay.marker.setLatLng([lat, lon]);
   }
   function updateReplayLabel() {
-    if (!replay)
-      return;
+    if (!replay) return;
     const pts = replay.pts;
     const i = Math.min(pts.length - 1, Math.floor(replay.pos));
     $("replayTime").textContent = pts[i].ts ? fmtTs(pts[i].dts || pts[i].ts) : "";
@@ -718,8 +666,7 @@
   }
   function fmtTs(ts) {
     const d = new Date(ts);
-    if (isNaN(d))
-      return "invalid time";
+    if (isNaN(d)) return "invalid time";
     const utc = d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return d.toLocaleString(void 0, { hour12: false }) + "  (" + utc + ")";
   }
@@ -749,8 +696,7 @@
   function renderGeojsonBrowsable(fPts, rPts) {
     const el = $("geojsonRaw");
     const sec = $("geojsonSection");
-    if (!el || !sec)
-      return;
+    if (!el || !sec) return;
     sec.hidden = false;
     const fBlocks = (fPts || []).map((p, i) => `<span class="gj-point" data-idx="${i}">${escHtml(JSON.stringify(p.f, null, 2))}</span>`);
     const rBlocks = (rPts || []).map((p, i) => `<span class="gj-point raw-pt" data-ridx="${i}">${escHtml(JSON.stringify(p.f, null, 2))}</span>`);
@@ -771,10 +717,8 @@ ${rBlocks.join(",\n")}
   function updateGjLabels() {
     const fl = document.querySelector(".gj-label.f-label");
     const rl = document.querySelector(".gj-label.r-label");
-    if (fl)
-      fl.textContent = `// filtered trace \u2014 ${filteredPtsArr.length} pt(s)` + (viewMode === "filtered" ? " \u2014 \u2190 \u2192 steps here (click a map point to jump here)" : "");
-    if (rl)
-      rl.textContent = `// raw measurements \u2014 ${rawPtsArr.length} pt(s) (includes rejected points)` + (viewMode === "raw" ? " \u2014 \u2190 \u2192 steps here" : "");
+    if (fl) fl.textContent = `// filtered trace \u2014 ${filteredPtsArr.length} pt(s)` + (viewMode === "filtered" ? " \u2014 \u2190 \u2192 steps here (click a map point to jump here)" : "");
+    if (rl) rl.textContent = `// raw measurements \u2014 ${rawPtsArr.length} pt(s) (includes rejected points)` + (viewMode === "raw" ? " \u2014 \u2190 \u2192 steps here" : "");
   }
   function currentStepPts() {
     return viewMode === "raw" ? rawNavPts : filteredPtsArr;
@@ -808,22 +752,18 @@ ${rBlocks.join(",\n")}
   }
   function computeRejectedCauses() {
     rejectedCauseMap.clear();
-    if (!rawPtsArr.length || !filteredPtsArr.length)
-      return;
+    if (!rawPtsArr.length || !filteredPtsArr.length) return;
     let j = -1;
     for (const rp of rawPtsArr) {
-      if (filteredTsSet.has(rp.ts))
-        continue;
-      while (j + 1 < filteredPtsArr.length && filteredPtsArr[j + 1].ts <= rp.ts)
-        j++;
+      if (filteredTsSet.has(rp.ts)) continue;
+      while (j + 1 < filteredPtsArr.length && filteredPtsArr[j + 1].ts <= rp.ts) j++;
       const ref = j >= 0 ? filteredPtsArr[j] : null;
       rejectedCauseMap.set(rp.ts, { ref, distM: ref ? haversineM(ref.lat, ref.lon, rp.lat, rp.lon) : null });
     }
   }
   function rejectionCause(p) {
     const hit = rejectedCauseMap.get(p.ts);
-    if (hit)
-      return hit;
+    if (hit) return hit;
     let ref = null;
     for (let k = filteredPtsArr.length - 1; k >= 0; k--) {
       if (filteredPtsArr[k].ts <= p.ts) {
@@ -836,10 +776,8 @@ ${rBlocks.join(",\n")}
     return cause;
   }
   function selectRaw(i) {
-    if (!rawPtsArr.length)
-      return;
-    if (viewMode !== "raw")
-      setViewMode("raw");
+    if (!rawPtsArr.length) return;
+    if (viewMode !== "raw") setViewMode("raw");
     const p = rawPtsArr[i];
     let target = p;
     if (isProvisional(p)) {
@@ -849,12 +787,10 @@ ${rBlocks.join(",\n")}
           break;
         }
       }
-      if (target === p && rawNavPts.length)
-        target = rawNavPts[rawNavPts.length - 1];
+      if (target === p && rawNavPts.length) target = rawNavPts[rawNavPts.length - 1];
     }
     const ni = rawNavPts.indexOf(target);
-    if (ni >= 0)
-      stepTo(ni);
+    if (ni >= 0) stepTo(ni);
   }
   function userStepTo(i) {
     followPosition = false;
@@ -863,8 +799,7 @@ ${rBlocks.join(",\n")}
   }
   function stepTo(i) {
     const pts = currentStepPts();
-    if (!pts.length || !map)
-      return;
+    if (!pts.length || !map) return;
     stepIdx = Math.max(0, Math.min(pts.length - 1, i));
     const p = pts[stepIdx];
     const rejected = isRejected(p);
@@ -884,15 +819,12 @@ ${rBlocks.join(",\n")}
     }
     renderPointInfo(p, rejected);
     setStatus(`Point ${stepIdx + 1}/${pts.length} (${viewMode}) \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 rejected by the filter" : ""), rejected ? "err" : "ok");
-    if (selCircle)
-      map.flyToBounds(selCircle.getBounds().pad(0.2), { maxZoom: 18 });
-    else
-      map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
+    if (selCircle) map.flyToBounds(selCircle.getBounds().pad(0.2), { maxZoom: 18 });
+    else map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
   }
   function renderPointInfo(p, rejected) {
     const host = $("pointInfo");
-    if (!host)
-      return;
+    if (!host) return;
     if (!p) {
       host.innerHTML = '<p class="hint">No point selected yet \u2014 use \u2190 \u2192 or click a map point.</p>';
       return;
@@ -902,8 +834,7 @@ ${rBlocks.join(",\n")}
     const coords = Array.isArray(f.geometry?.coordinates) ? f.geometry.coordinates : [];
     const isTs = (k, v) => /timestamp|time|date/i.test(k) && typeof v === "string" && !isNaN(Date.parse(v));
     const rows = Object.entries(props).map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${isTs(k, v) ? escHtml(fmtTs(v)) : escHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</td></tr>`);
-    if (!rows.length)
-      rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
+    if (!rows.length) rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
     const pts = currentStepPts();
     let phaseLine = "";
     const mv = props.movement;
@@ -924,15 +855,13 @@ ${rBlocks.join(",\n")}
       const parts = [];
       if (stepIdx > 0) {
         const prev = pts[stepIdx - 1];
-        if (prev.t)
-          parts.push(`\u2190 prev: <b>${fmtSec((p.t - prev.t) / 1e3)}</b>`);
+        if (prev.t) parts.push(`\u2190 prev: <b>${fmtSec((p.t - prev.t) / 1e3)}</b>`);
       } else {
         parts.push("\u2190 prev: <b>\u2014</b> (first point)");
       }
       if (stepIdx < pts.length - 1) {
         const next = pts[stepIdx + 1];
-        if (next.t)
-          parts.push(`next \u2192: <b>${fmtSec((next.t - p.t) / 1e3)}</b>`);
+        if (next.t) parts.push(`next \u2192: <b>${fmtSec((next.t - p.t) / 1e3)}</b>`);
       } else {
         parts.push("next \u2192: <b>\u2014</b> (last point)");
       }
@@ -959,11 +888,9 @@ ${rBlocks.join(",\n")}
     }
     host.innerHTML = `<div class="pt-head"><b>${viewMode === "raw" ? "Raw" : "Filtered"} point ${stepIdx + 1}/${pts.length}</b><button id="ptRejectedBtn" class="mini ${rejected ? "rej" : "ok"}">${rejected ? "\u26A0 rejected by filter" : "\u2714 kept in trace"}</button></div>` + phaseLine + checkLine + deltaLine + rejectLine + provLine + `<table class="pt"><tr><td>latitude</td><td>${coords[1]}</td></tr><tr><td>longitude</td><td>${coords[0]}</td></tr>${rows.join("")}</table>`;
     const b = $("ptRejectedBtn");
-    if (b)
-      b.onclick = () => {
-        if (viewMode === "raw")
-          setRejectedVisible(!rejectedOn);
-      };
+    if (b) b.onclick = () => {
+      if (viewMode === "raw") setRejectedVisible(!rejectedOn);
+    };
   }
   function setViewMode(mode) {
     if (mode === "raw" && !rawNavPts.length) {
@@ -974,10 +901,8 @@ ${rBlocks.join(",\n")}
     $("modeFiltered")?.classList.toggle("on", mode === "filtered");
     $("modeRaw")?.classList.toggle("on", mode === "raw");
     const rt = $("rejectedToggle");
-    if (rt)
-      rt.disabled = mode !== "raw";
-    if (mode === "filtered")
-      setRejectedVisible(false);
+    if (rt) rt.disabled = mode !== "raw";
+    if (mode === "filtered") setRejectedVisible(false);
     else {
       setRejectedVisible(rejectedOn);
     }
@@ -985,24 +910,18 @@ ${rBlocks.join(",\n")}
     syncModeLayers();
     updateGjLabels();
     const pts = currentStepPts();
-    if (pts.length)
-      stepTo(pts.length - 1);
+    if (pts.length) stepTo(pts.length - 1);
   }
   function syncModeLayers() {
-    if (!map)
-      return;
+    if (!map) return;
     const showFiltered = viewMode === "filtered";
     if (traceLayer) {
-      if (showFiltered && !map.hasLayer(traceLayer))
-        traceLayer.addTo(map);
-      if (!showFiltered && map.hasLayer(traceLayer))
-        map.removeLayer(traceLayer);
+      if (showFiltered && !map.hasLayer(traceLayer)) traceLayer.addTo(map);
+      if (!showFiltered && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
     }
     if (rawLayerRef) {
-      if (!showFiltered && !map.hasLayer(rawLayerRef))
-        rawLayerRef.addTo(map);
-      if (showFiltered && map.hasLayer(rawLayerRef))
-        map.removeLayer(rawLayerRef);
+      if (!showFiltered && !map.hasLayer(rawLayerRef)) rawLayerRef.addTo(map);
+      if (showFiltered && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
     }
     applyRejectedLayer();
   }
@@ -1017,13 +936,10 @@ ${rBlocks.join(",\n")}
   }
   function applyRejectedLayer() {
     const layer = window._rejectedLayer;
-    if (!layer || !map)
-      return;
+    if (!layer || !map) return;
     if (viewMode === "raw" && rejectedOn) {
-      if (!map.hasLayer(layer))
-        layer.addTo(map);
-    } else if (map.hasLayer(layer))
-      map.removeLayer(layer);
+      if (!map.hasLayer(layer)) layer.addTo(map);
+    } else if (map.hasLayer(layer)) map.removeLayer(layer);
   }
   function downloadGeojson() {
     if (!filteredPtsArr.length && !rawPtsArr.length) {
@@ -1042,8 +958,7 @@ ${rBlocks.join(",\n")}
     setStatus(`Downloaded hopmap-trace-decrypted.geojson \u2014 ${feats.length} filtered + ${rawOnly.length} raw-only point(s), decrypted locally`, "ok");
   }
   document.addEventListener("keydown", (e) => {
-    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT" || e.target.isContentEditable))
-      return;
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT" || e.target.isContentEditable)) return;
     if (e.key === "ArrowRight") {
       stepTo(stepIdx + 1);
       e.preventDefault();
@@ -1062,14 +977,11 @@ ${rBlocks.join(",\n")}
     rawIdxOf = /* @__PURE__ */ new Map();
     stepPts = filteredPtsArr;
     renderGeojsonBrowsable(filteredPtsArr, []);
-    if (viewMode !== "filtered")
-      setViewMode("filtered");
-    if ($("downloadGeojson"))
-      $("downloadGeojson").disabled = !filteredPtsArr.length;
+    if (viewMode !== "filtered") setViewMode("filtered");
+    if ($("downloadGeojson")) $("downloadGeojson").disabled = !filteredPtsArr.length;
     analyzePhases();
     const pts = stepPts;
-    if (!pts.length)
-      return;
+    if (!pts.length) return;
     startReplay(pts);
     traceLayer = L.layerGroup();
     const latlngs = pts.map((p) => [p.lat, p.lon]);
@@ -1078,8 +990,7 @@ ${rBlocks.join(",\n")}
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
     marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
-    if (acc)
-      L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
+    if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
     updateEmptyState();
     if (followPosition) {
@@ -1089,8 +1000,72 @@ ${rBlocks.join(",\n")}
       map.fitBounds(L.polyline(latlngs).getBounds().pad(0.2));
     }
   }
-  function drawTraceSets(sets) {
+  var rangeFrom = null;
+  var rangeTo = null;
+  var lastSets = null;
+  function ptTime(f) {
+    const raw = f.properties?.timestamp;
+    return typeof raw === "number" ? raw : Date.parse(raw || "");
+  }
+  function applyRange(sets) {
+    if (rangeFrom == null && rangeTo == null) return sets;
+    const keep = (f) => {
+      const t = ptTime(f);
+      return Number.isFinite(t) && (rangeFrom == null || t >= rangeFrom) && (rangeTo == null || t <= rangeTo);
+    };
+    return { filtered: sets.filtered.filter(keep), raw: (sets.raw || []).filter(keep) };
+  }
+  var toLocalInput = (ms) => {
+    const d = new Date(ms - new Date(ms).getTimezoneOffset() * 6e4);
+    return d.toISOString().slice(0, 16);
+  };
+  function lastTraceTime() {
+    const f = lastSets && lastSets.filtered;
+    const t = f && f.length ? Math.max(...f.map(ptTime).filter(Number.isFinite)) : NaN;
+    return Number.isFinite(t) ? t : null;
+  }
+  function setRange(from, to) {
+    rangeFrom = from;
+    rangeTo = to;
+    $("rangeFrom").value = from == null ? "" : toLocalInput(from);
+    $("rangeTo").value = to == null ? "" : toLocalInput(to);
+    const span = from != null && to == null && lastTraceTime() != null ? lastTraceTime() - from : null;
+    $("range1h").classList.toggle("on", span === 36e5);
+    $("range24h").classList.toggle("on", span === 864e5);
+    $("rangeAll").classList.toggle("on", from == null && to == null);
+    if (lastSets) {
+      followPosition = false;
+      updateFollowBtn();
+      drawTraceSets(lastSets);
+    }
+  }
+  $("rangeFrom").onchange = () => {
+    const v = $("rangeFrom").value;
+    setRange(v ? new Date(v).getTime() : null, rangeTo);
+  };
+  $("rangeTo").onchange = () => {
+    const v = $("rangeTo").value;
+    setRange(rangeFrom, v ? new Date(v).getTime() : null);
+  };
+  $("range1h").onclick = () => {
+    const t = lastTraceTime();
+    if (t != null) setRange(t - 36e5, null);
+  };
+  $("range24h").onclick = () => {
+    const t = lastTraceTime();
+    if (t != null) setRange(t - 864e5, null);
+  };
+  $("rangeAll").onclick = () => setRange(null, null);
+  function drawTraceSets(allSets) {
+    const sets = applyRange(allSets);
+    const ri = $("rangeInfo");
+    if (ri) {
+      const active = rangeFrom != null || rangeTo != null;
+      ri.hidden = !active;
+      if (active) ri.textContent = `${sets.filtered.length} of ${allSets.filtered.length} trace point(s) in this range` + (sets.filtered.length ? "" : ": nothing here, widen the range or press All");
+    }
     clearTrace();
+    lastSets = allSets;
     showFolders();
     filteredPtsArr = toPtsLocal(sets.filtered);
     rawPtsArr = toPtsLocal(sets.raw || []);
@@ -1125,8 +1100,7 @@ ${rBlocks.join(",\n")}
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(filteredLayer);
       marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
-      if (acc)
-        L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
+      if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
         map.setView([last.lat, last.lon], zoom);
@@ -1139,20 +1113,16 @@ ${rBlocks.join(",\n")}
     rawLayerRef = rawLayer;
     window._rejectedLayer = rejectedLayer;
     syncModeLayers();
-    if ($("downloadGeojson"))
-      $("downloadGeojson").disabled = false;
+    if ($("downloadGeojson")) $("downloadGeojson").disabled = false;
     updateEmptyState();
     const navPts = currentStepPts();
-    if (navPts.length)
-      stepTo(navPts.length - 1);
+    if (navPts.length) stepTo(navPts.length - 1);
   }
   function findFile(node, name) {
-    if (node.type === "file" && node.name === name)
-      return node;
+    if (node.type === "file" && node.name === name) return node;
     for (const c of node.children || []) {
       const r = findFile(c, name);
-      if (r)
-        return r;
+      if (r) return r;
     }
     return null;
   }
@@ -1173,8 +1143,7 @@ ${rBlocks.join(",\n")}
     backups[name] = j;
     const keys = Object.keys(backups);
     if (keys.length > 20) {
-      for (const k of keys.slice(0, keys.length - 20))
-        delete backups[k];
+      for (const k of keys.slice(0, keys.length - 20)) delete backups[k];
     }
     lastImported = name;
     const badge = $("modeBadge");
@@ -1182,12 +1151,10 @@ ${rBlocks.join(",\n")}
       badge.textContent = `\u{1F4E5} ${name}`;
       badge.classList.add("import");
     }
-    if (appMode === "import")
-      setDevTitle(backupTitle(name, j));
+    if (appMode === "import") setDevTitle(backupTitle(name, j));
     refreshBackupSelectors();
     renderAnalysis(name);
-    if (Object.keys(backups).length >= 2)
-      renderCompare();
+    if (Object.keys(backups).length >= 2) renderCompare();
     const filtered = j.traceFiltered || [];
     const raw = j.traceRaw || [];
     if (filtered.length || raw.length) {
@@ -1206,15 +1173,12 @@ ${rBlocks.join(",\n")}
       setStatus("Backup import failed: not valid JSON (" + e.message + ")", "err");
       return;
     }
-    if (isAppBackup(j))
-      await importBackupText(file.name, j);
-    else
-      await importGeojsonText(file.name, j);
+    if (isAppBackup(j)) await importBackupText(file.name, j);
+    else await importGeojsonText(file.name, j);
   }
   async function renderImportHistory() {
     const host = $("importHistory"), sec = $("historySection");
-    if (!host || !sec || !window.electronStore)
-      return;
+    if (!host || !sec || !window.electronStore) return;
     const h = await window.electronStore.historyList();
     sec.hidden = !h.length;
     host.innerHTML = h.length ? h.map((p) => `<button class="hist-item" data-path="${escHtml(p)}" title="${escHtml(p)}">${escHtml(p)}</button>`).join("") : '<p class="hint">none yet</p>';
@@ -1237,26 +1201,22 @@ ${rBlocks.join(",\n")}
       setStatus("Import failed: not valid JSON (" + e.message + ")", "err");
       return;
     }
-    if (isAppBackup(j))
-      await importBackupText(r.name, j);
-    else
-      await importGeojsonText(r.name, j);
+    if (isAppBackup(j)) await importBackupText(r.name, j);
+    else await importGeojsonText(r.name, j);
     renderImportHistory();
   }
   if (window.electronStore) {
     $("backupFile").addEventListener("click", async (e) => {
       e.preventDefault();
       const r = await window.electronStore.pickImport();
-      if (r)
-        await importElectronFile(r);
+      if (r) await importElectronFile(r);
     });
   }
   var appMode = "murena";
   var liveTimer = null;
   var lastImported = null;
   function startLive() {
-    if (liveTimer)
-      return;
+    if (liveTimer) return;
     refreshScan();
     liveTimer = setInterval(refreshScan, 3e4);
   }
@@ -1271,8 +1231,7 @@ ${rBlocks.join(",\n")}
     const tm = $("tabMurena");
     const vi = $("viewImport");
     const vm = $("viewMurena");
-    if (!ti || !tm || !vi || !vm)
-      return;
+    if (!ti || !tm || !vi || !vm) return;
     const show = (mode) => {
       clearTrace();
       appMode = mode;
@@ -1291,20 +1250,17 @@ ${rBlocks.join(",\n")}
         }
       }
       const anaTab = $("viewAnalysis");
-      if (anaTab)
-        anaTab.style.display = mode === "murena" ? "none" : "";
+      if (anaTab) anaTab.style.display = mode === "murena" ? "none" : "";
       if (mode === "murena") {
         setDevTitle(activeStore ? "\u{1F438} " + deviceTitle(activeStore) : "\u{1F438} murena live");
         startLive();
       } else {
         stopLive();
-        if (lastImported && backups[lastImported])
-          displayBackup(lastImported, roleOf(lastImported));
+        if (lastImported && backups[lastImported]) displayBackup(lastImported, roleOf(lastImported));
         else {
           setDevTitle("\u{1F4E5} import backup");
           const gs = $("geojsonSection");
-          if (gs)
-            gs.hidden = true;
+          if (gs) gs.hidden = true;
           analyzePhases();
           setStatus("Import mode \u2014 load a backup JSON to display it", "");
         }
@@ -1322,8 +1278,7 @@ ${rBlocks.join(",\n")}
   }
   function statsOf(arr) {
     const a = arr.filter((v) => typeof v === "number" && isFinite(v));
-    if (!a.length)
-      return null;
+    if (!a.length) return null;
     const mean = a.reduce((s2, v) => s2 + v, 0) / a.length;
     const s = [...a].sort((x, y) => x - y);
     const median = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
@@ -1350,38 +1305,29 @@ ${rBlocks.join(",\n")}
   }
   function motionVerdict(p, prev, th) {
     const mv = p.f.properties?.movement;
-    if (!mv)
-      return { v: "unknown", why: "no movement property" };
+    if (!mv) return { v: "unknown", why: "no movement property" };
     const acc = p.f.properties?.accuracy_m ?? null;
     const prevAcc = prev ? prev.f.properties?.accuracy_m ?? null : null;
     const s = typeof p.f.properties?.steps === "number" ? p.f.properties.steps : null;
-    if (mv === "stopped" && s != null && s > 0)
-      return { v: "contradicted", why: `stopped but ${s} step(s) recorded` };
+    if (mv === "stopped" && s != null && s > 0) return { v: "contradicted", why: `stopped but ${s} step(s) recorded` };
     let v = null;
-    if (prev && prev.t && p.t > prev.t)
-      v = haversineM(prev.lat, prev.lon, p.lat, p.lon) / ((p.t - prev.t) / 1e3);
-    if (v == null && p.f.properties?.speed_mps != null)
-      v = p.f.properties.speed_mps;
-    if (v == null)
-      return { v: "unreliable", why: "no speed available" };
-    if (mv === "walking" && s != null && s > 0 && v < th.vehicle)
-      return { v: "confirmed", why: `${s} step(s) corroborate walking` };
+    if (prev && prev.t && p.t > prev.t) v = haversineM(prev.lat, prev.lon, p.lat, p.lon) / ((p.t - prev.t) / 1e3);
+    if (v == null && p.f.properties?.speed_mps != null) v = p.f.properties.speed_mps;
+    if (v == null) return { v: "unreliable", why: "no speed available" };
+    if (mv === "walking" && s != null && s > 0 && v < th.vehicle) return { v: "confirmed", why: `${s} step(s) corroborate walking` };
     if (prev && acc != null && prevAcc != null) {
       const d = haversineM(prev.lat, prev.lon, p.lat, p.lon);
-      if (d < acc + prevAcc)
-        return { v: "unreliable", why: `accuracy circles overlap (\xB1${Math.round(acc)}+${Math.round(prevAcc)} m > ${Math.round(d)} m)` };
+      if (d < acc + prevAcc) return { v: "unreliable", why: `accuracy circles overlap (\xB1${Math.round(acc)}+${Math.round(prevAcc)} m > ${Math.round(d)} m)` };
     }
     const kmh = (v * 3.6).toFixed(1);
     switch (mv) {
       case "stopped":
         return v < th.walking ? { v: "confirmed" } : { v: "suspect", why: `stopped but moving at ${kmh} km/h` };
       case "walking":
-        if (v >= th.vehicle)
-          return { v: "contradicted", why: `walking but ${kmh} km/h \u2265 vehicle threshold` };
+        if (v >= th.vehicle) return { v: "contradicted", why: `walking but ${kmh} km/h \u2265 vehicle threshold` };
         return v >= th.walking ? { v: "confirmed" } : { v: "suspect", why: `low speed ${kmh} km/h, no steps` };
       case "vehicle":
-        if (v >= th.vehicle)
-          return { v: "confirmed" };
+        if (v >= th.vehicle) return { v: "confirmed" };
         return { v: "suspect", why: `vehicle but only ${kmh} km/h` };
       default:
         return { v: "unknown", why: "unknown label " + mv };
@@ -1389,8 +1335,7 @@ ${rBlocks.join(",\n")}
   }
   function analyzePhases() {
     const host = $("phasesView");
-    if (!host)
-      return;
+    if (!host) return;
     const pts = viewMode === "raw" ? rawNavPts.length ? rawNavPts : rawPtsArr : filteredPtsArr;
     const traceLabel = viewMode === "raw" ? "raw trace (final points, provisional excluded)" : "filtered trace (kept points only)";
     if (!pts || pts.length < 3) {
@@ -1415,10 +1360,8 @@ ${rBlocks.join(",\n")}
     const phases = [];
     for (const r of rows) {
       const last = phases[phases.length - 1];
-      if (last && last.cat === r.cat)
-        last.rows.push(r);
-      else
-        phases.push({ cat: r.cat, rows: [r] });
+      if (last && last.cat === r.cat) last.rows.push(r);
+      else phases.push({ cat: r.cat, rows: [r] });
     }
     for (const ph of phases) {
       ph.t0 = ph.rows[0].p.t;
@@ -1430,12 +1373,9 @@ ${rBlocks.join(",\n")}
     const catStats = {};
     const catPush = (cat, stA, stS, stI) => {
       const c = catStats[cat] = catStats[cat] || { acc: [], speed: [], si: [] };
-      if (stA)
-        c.acc.push(stA.median);
-      if (stS)
-        c.speed.push(stS.median);
-      if (stI)
-        c.si.push(stI.median);
+      if (stA) c.acc.push(stA.median);
+      if (stS) c.speed.push(stS.median);
+      if (stI) c.si.push(stI.median);
     };
     const steps = phases.map((ph, n) => {
       const dts = ph.rows.slice(1).map((r) => r.dt);
@@ -1504,8 +1444,7 @@ ${rBlocks.join(",\n")}
   }
   function renderPhaseTimeline() {
     const host = $("phaseTimeline");
-    if (!host)
-      return;
+    if (!host) return;
     if (!lastPhases.length) {
       host.innerHTML = "";
       return;
@@ -1527,8 +1466,7 @@ ${rBlocks.join(",\n")}
       return;
     }
     const ph = lastPhases[n];
-    if (!ph)
-      return;
+    if (!ph) return;
     activePhase = n;
     if (phaseLayer) {
       map.removeLayer(phaseLayer);
@@ -1540,12 +1478,9 @@ ${rBlocks.join(",\n")}
     ph.rows.forEach((r) => {
       L.circleMarker([r.p.lat, r.p.lon], { radius: 6, color: "#7c3aed", fillOpacity: 0.9 }).bindTooltip(fmtTs(r.p.dts || r.p.ts), { direction: "top" }).addTo(phaseLayer);
     });
-    if (traceLayer && map.hasLayer(traceLayer))
-      map.removeLayer(traceLayer);
-    if (rawLayerRef && map.hasLayer(rawLayerRef))
-      map.removeLayer(rawLayerRef);
-    if (window._rejectedLayer && map.hasLayer(window._rejectedLayer))
-      map.removeLayer(window._rejectedLayer);
+    if (traceLayer && map.hasLayer(traceLayer)) map.removeLayer(traceLayer);
+    if (rawLayerRef && map.hasLayer(rawLayerRef)) map.removeLayer(rawLayerRef);
+    if (window._rejectedLayer && map.hasLayer(window._rejectedLayer)) map.removeLayer(window._rejectedLayer);
     phaseLayer.addTo(map);
     map.fitBounds(phaseLayer.getBounds().pad(0.2));
     renderPhaseTimeline();
@@ -1563,15 +1498,12 @@ ${rBlocks.join(",\n")}
     renderPhasesView();
   }
   function renderPhasesView() {
-    if (activePhase >= 0 && lastPhases[activePhase])
-      showPhaseDetail(activePhase);
-    else
-      analyzePhases();
+    if (activePhase >= 0 && lastPhases[activePhase]) showPhaseDetail(activePhase);
+    else analyzePhases();
   }
   function showPhaseDetail(n) {
     const host = $("phasesView");
-    if (!host)
-      return;
+    if (!host) return;
     const ph = lastPhases[n];
     if (!ph) {
       analyzePhases();
@@ -1584,8 +1516,7 @@ ${rBlocks.join(",\n")}
     const sis = ph.rows.map((r) => r.p.f.properties?.sampling_interval_ms).filter((v) => typeof v === "number" && v > 0).map((v) => v / 1e3);
     const dur = ph.rows.length > 1 ? (ph.rows[ph.rows.length - 1].p.t - ph.rows[0].p.t) / 1e3 : 0;
     let dist = 0;
-    for (let k = 1; k < ph.rows.length; k++)
-      dist += haversineM(ph.rows[k - 1].p.lat, ph.rows[k - 1].p.lon, ph.rows[k].p.lat, ph.rows[k].p.lon);
+    for (let k = 1; k < ph.rows.length; k++) dist += haversineM(ph.rows[k - 1].p.lat, ph.rows[k - 1].p.lon, ph.rows[k].p.lat, ph.rows[k].p.lon);
     const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
     const period = `${new Date(ph.t0).toLocaleString(void 0, { hour12: false })} \u2192 ${new Date(ph.t1).toLocaleTimeString(void 0, { hour12: false })}`;
     const ptRows = ph.rows.map((r) => `<tr><td style="white-space:nowrap">${escHtml(fmtTs(r.p.dts || r.p.ts))}</td><td>${r.acc != null ? Math.round(r.acc) + " m" : "\u2014"}</td><td>${r.i > 0 ? (r.speed * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${r.i > 0 ? r.dt.toFixed(0) + " s" : "\u2014"}</td><td>${r.p.f.properties?.sampling_interval_ms != null ? r.p.f.properties.sampling_interval_ms / 1e3 + " s" : "\u2014"}</td><td class="pt-check ${r.verdict.v}">${r.verdict.v}${r.verdict.why ? " (" + escHtml(r.verdict.why) + ")" : ""}</td><td>${r.p.lat.toFixed(5)}, ${r.p.lon.toFixed(5)}</td></tr>`).join("");
@@ -1614,8 +1545,7 @@ ${rBlocks.join(",\n")}
       </table></div>
     </div>`;
     const rb = $("phaseResetBtn");
-    if (rb)
-      rb.onclick = () => clearPhase();
+    if (rb) rb.onclick = () => clearPhase();
   }
   var backups = {};
   function analyzeBackup(j) {
@@ -1646,12 +1576,9 @@ ${rBlocks.join(",\n")}
         reused.maxAge = Math.max(reused.maxAge, age);
         continue;
       }
-      if (/cycle error \(position queued\)/.test(ln))
-        offline++;
-      if (/daemon: position published/.test(ln))
-        daemon++;
-      if (/error|erreur/i.test(ln))
-        errors++;
+      if (/cycle error \(position queued\)/.test(ln)) offline++;
+      if (/daemon: position published/.test(ln)) daemon++;
+      if (/error|erreur/i.test(ln)) errors++;
     }
     const events = j.events || [];
     const evByType = {};
@@ -1688,18 +1615,15 @@ ${rBlocks.join(",\n")}
   function showView(v) {
     const mapWrap = $("mapWrap"), rv = $("reportView"), pv = $("phasesView"), cv = $("compareView");
     const bMap = $("viewMap"), bAna = $("viewAnalysis"), bPh = $("viewPhases");
-    if (!mapWrap || !rv || !cv)
-      return;
+    if (!mapWrap || !rv || !cv) return;
     mapWrap.hidden = v !== "map";
     rv.hidden = v !== "analysis";
-    if (pv)
-      pv.hidden = v !== "phases";
+    if (pv) pv.hidden = v !== "phases";
     cv.hidden = v !== "compare";
     bMap && bMap.classList.toggle("on", v === "map");
     bAna && bAna.classList.toggle("on", v === "analysis");
     bPh && bPh.classList.toggle("on", v === "phases");
-    if (v === "map" && map)
-      setTimeout(() => map.invalidateSize(), 50);
+    if (v === "map" && map) setTimeout(() => map.invalidateSize(), 50);
   }
   function setupViewTabs() {
     $("viewMap") && ($("viewMap").onclick = () => showView("map"));
@@ -1710,32 +1634,22 @@ ${rBlocks.join(",\n")}
   function renderAnalysis(name) {
     const j = backups[name];
     const rv = $("reportView");
-    if (!j || !rv)
-      return;
+    if (!j || !rv) return;
     const a = analyzeBackup(j);
     const avgFix = a.fix.count ? a.fix.sumMs / a.fix.count : 0;
     const avgAcc = a.fix.accCount ? a.fix.sumAcc / a.fix.accCount : 0;
     const avgReuse = a.reused.count ? a.reused.sumAge / a.reused.count : 0;
     const reusePct = a.fix.count + a.reused.count ? Math.round(100 * a.reused.count / (a.fix.count + a.reused.count)) : 0;
     const implications = [];
-    if (avgFix > 5e3)
-      implications.push(`Slow fixes (avg ${fmtMs(avgFix)}): the map updates late after each refresh.`);
-    if (reusePct > 30)
-      implications.push(`${reusePct}% of positions are reused last-known (avg age ${Math.round(avgReuse)} s): markers can lag behind the real position.`);
-    if (avgAcc > 100)
-      implications.push(`Low accuracy (avg \xB1${Math.round(avgAcc)} m): wide uncertainty circles, noisy trace.`);
-    if (!a.gpsOn && a.netOn)
-      implications.push("GPS off: network-only fixes \u2192 accuracy of several km at cold start.");
-    if (!a.hasAccel)
-      implications.push("No accelerometer: movement detection falls back to GPS speed only \u2192 coarser adaptive intervals.");
-    if (a.offline > 0)
-      implications.push(`${a.offline} offline cycle(s): positions were queued locally and sent later (possible gaps).`);
-    if (a.daemon > 0)
-      implications.push(`${a.daemon} daemon publish(es): recording worked with the app closed.`);
-    if (a.errors > 0)
-      implications.push(`${a.errors} error line(s) in the log.`);
-    if (a.settings.recordingActive === false)
-      implications.push("Recording was OFF at export time.");
+    if (avgFix > 5e3) implications.push(`Slow fixes (avg ${fmtMs(avgFix)}): the map updates late after each refresh.`);
+    if (reusePct > 30) implications.push(`${reusePct}% of positions are reused last-known (avg age ${Math.round(avgReuse)} s): markers can lag behind the real position.`);
+    if (avgAcc > 100) implications.push(`Low accuracy (avg \xB1${Math.round(avgAcc)} m): wide uncertainty circles, noisy trace.`);
+    if (!a.gpsOn && a.netOn) implications.push("GPS off: network-only fixes \u2192 accuracy of several km at cold start.");
+    if (!a.hasAccel) implications.push("No accelerometer: movement detection falls back to GPS speed only \u2192 coarser adaptive intervals.");
+    if (a.offline > 0) implications.push(`${a.offline} offline cycle(s): positions were queued locally and sent later (possible gaps).`);
+    if (a.daemon > 0) implications.push(`${a.daemon} daemon publish(es): recording worked with the app closed.`);
+    if (a.errors > 0) implications.push(`${a.errors} error line(s) in the log.`);
+    if (a.settings.recordingActive === false) implications.push("Recording was OFF at export time.");
     const provStr = Object.entries(a.fix.byProvider).map(([p, c]) => `${p}: ${c}`).join(", ") || "none";
     const EV_ICON = { alarm_wake: "\u23F0", significant_motion: "\u{1F300}", movement_state: "\u{1F501}", recording: "\u23FA", refresh: "\u{1F504}" };
     const EV_TRIGGERS = {
@@ -1752,11 +1666,9 @@ ${rBlocks.join(",\n")}
     const trigFor = (t, et, pts) => {
       if (t === "significant_motion" && et > 0) {
         const after = pts.filter((p) => p.t > et);
-        if (after.length)
-          return "motion cycle ran \u2014 GPS point recorded after the event";
+        if (after.length) return "motion cycle ran \u2014 GPS point recorded after the event";
         const before = pts.filter((p) => p.t <= et).pop();
-        if (before)
-          return `debounced \u2014 a cycle ran ${Math.round((et - before.t) / 1e3)} s before, no GPS point after`;
+        if (before) return `debounced \u2014 a cycle ran ${Math.round((et - before.t) / 1e3)} s before, no GPS point after`;
         return "no GPS point recorded (debounced or fix failed)";
       }
       if ((t === "alarm_wake" || t === "manual_refresh") && et > 0) {
@@ -1811,14 +1723,11 @@ ${rBlocks.join(",\n")}
     const names = Object.keys(backups);
     for (const id of ["backupSelect", "refSelect"]) {
       const sel = $(id);
-      if (!sel)
-        continue;
+      if (!sel) continue;
       sel.innerHTML = names.map((n) => `<option>${escHtml(n)}</option>`).join("");
     }
-    if (names.length >= 2 && $("refSelect"))
-      $("refSelect").value = names[0];
-    if (names.length && $("backupSelect"))
-      $("backupSelect").value = names[names.length - 1];
+    if (names.length >= 2 && $("refSelect")) $("refSelect").value = names[0];
+    if (names.length && $("backupSelect")) $("backupSelect").value = names[names.length - 1];
   }
   function roleOf(name) {
     return name && $("refSelect") && name === $("refSelect").value ? "reference" : "compared";
@@ -1829,30 +1738,23 @@ ${rBlocks.join(",\n")}
     return `\u{1F4E5} ${name}` + (dev ? ` \u2014 ${dev}` : "");
   }
   function displayBackup(name, role) {
-    if (!backups[name])
-      return;
-    if (appMode === "import")
-      setDevTitle(backupTitle(name, backups[name]));
-    if ($("backupSelect"))
-      $("backupSelect").value = name;
+    if (!backups[name]) return;
+    if (appMode === "import") setDevTitle(backupTitle(name, backups[name]));
+    if ($("backupSelect")) $("backupSelect").value = name;
     renderAnalysis(name);
     const j = backups[name];
     const filtered = j.traceFiltered || [], raw = j.traceRaw || [];
-    if (filtered.length || raw.length)
-      drawTraceSets({ filtered, raw });
-    else
-      clearTrace();
+    if (filtered.length || raw.length) drawTraceSets({ filtered, raw });
+    else clearTrace();
     const badge = $("roleBadge");
-    if (badge)
-      badge.textContent = `displaying: ${role || roleOf(name)} \u2014 ${name}`;
+    if (badge) badge.textContent = `displaying: ${role || roleOf(name)} \u2014 ${name}`;
     setStatus(`Displaying ${role || roleOf(name)}: ${name}${filtered.length || raw.length ? ` (trace ${filtered.length}/${raw.length} pts)` : " (no trace in this export)"}`, "ok");
   }
   function renderCompare() {
     const refName = $("refSelect")?.value;
     const cmpName = $("backupSelect")?.value;
     const host = $("compareTable");
-    if (!host || !refName || !cmpName || !backups[refName] || !backups[cmpName])
-      return;
+    if (!host || !refName || !cmpName || !backups[refName] || !backups[cmpName]) return;
     const r = analyzeBackup(backups[refName]);
     const c = analyzeBackup(backups[cmpName]);
     const avgFix = (a) => a.fix.count ? a.fix.sumMs / a.fix.count : 0;
@@ -1888,30 +1790,26 @@ ${rBlocks.join(",\n")}
   }
   function setStatus(msg, cls) {
     const s = $("davStatus");
-    if (!s)
-      return;
+    if (!s) return;
     s.textContent = msg;
     s.className = "status " + (cls || "");
   }
   $("refreshBtn").onclick = refreshScan;
   $("backupFile").onchange = (e) => {
     const f = e.target.files[0];
-    if (f)
-      importBackup(f);
+    if (f) importBackup(f);
   };
   $("advCompareBtn").onclick = () => {
     $("comparePickers").hidden = false;
     showView("compare");
     if (Object.keys(backups).length < 2) {
       const ct = $("compareTable");
-      if (ct)
-        ct.innerHTML = '<p class="hint">Choose the 2 backup JSON files above (reference = dev phone, compared = other phone).</p>';
+      if (ct) ct.innerHTML = '<p class="hint">Choose the 2 backup JSON files above (reference = dev phone, compared = other phone).</p>';
     }
   };
   async function loadCompareFile(input) {
     const f = input.files && input.files[0];
-    if (!f)
-      return;
+    if (!f) return;
     await importBackup(f);
     if (Object.keys(backups).length >= 2) {
       refreshBackupSelectors();
@@ -1933,50 +1831,42 @@ ${rBlocks.join(",\n")}
   $("followBtn").onclick = () => {
     followPosition = true;
     updateFollowBtn();
-    if (sealedSets && appMode === "murena")
-      drawTraceSets(sealedSets);
+    if (sealedSets && appMode === "murena") drawTraceSets(sealedSets);
   };
   $("modeFiltered").onclick = () => setViewMode("filtered");
   $("modeRaw").onclick = () => setViewMode("raw");
   $("deviceSelect").onchange = (e) => {
-    if (e.target.value)
-      selectStore(e.target.value);
+    if (e.target.value) selectStore(e.target.value);
   };
   async function doDavConnect(creds, { persist = true } = {}) {
     const st = $("davStatus");
     const say = (msg) => {
-      if (st)
-        st.textContent = msg;
+      if (st) st.textContent = msg;
       const modalSt = $("pairModalStatus");
-      if (modalSt)
-        modalSt.textContent = msg;
+      if (modalSt) modalSt.textContent = msg;
     };
     say("Connecting\u2026");
     try {
       const server = (creds.server || "https://murena.io").trim();
       const login = (creds.login || "").trim();
       const password = creds.password || "";
-      if (!login || !password)
-        throw new Error("e-mail and app password required");
+      if (!login || !password) throw new Error("e-mail and app password required");
       const r = await apiFetch("/api/webdav/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ server, login, password })
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok)
-        throw new Error(friendlyDavError(r.status, j.error));
+      if (!r.ok) throw new Error(friendlyDavError(r.status, j.error));
       davConnected = true;
       lastDavCreds = { server, login, password };
       $("davDisconnectBtn").hidden = false;
       say("Connected \u2714 \u2014 " + login);
-      if (persist && window.electronWebdav)
-        await window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
-        });
+      if (persist && window.electronWebdav) await window.electronWebdav.set(JSON.stringify(lastDavCreds)).catch(() => {
+      });
       updateForgetBtn();
       await refreshScan();
-      if (paired)
-        showFolders();
+      if (paired) showFolders();
       return true;
     } catch (e) {
       say("Connection failed: " + e.message);
@@ -1984,40 +1874,32 @@ ${rBlocks.join(",\n")}
     }
   }
   function friendlyDavError(status, err) {
-    if (status === 401)
-      return "Murena refused the e-mail / app password (wrong, or the app password was revoked). Create a new app password in Murena \u2192 Settings \u2192 Security.";
-    if (status === 502)
-      return "Murena could not be reached (" + (err || "network error") + "). Check your connection and retry.";
+    if (status === 401) return "Murena refused the e-mail / app password (wrong, or the app password was revoked). Create a new app password in Murena \u2192 Settings \u2192 Security.";
+    if (status === 502) return "Murena could not be reached (" + (err || "network error") + "). Check your connection and retry.";
     return err || "HTTP " + status;
   }
   function showFolders() {
     const f = $("foldersSection");
-    if (f)
-      f.hidden = false;
+    if (f) f.hidden = false;
   }
   function hideFolders() {
     const f = $("foldersSection");
-    if (f)
-      f.hidden = true;
+    if (f) f.hidden = true;
   }
   function updatePairHint() {
     const h = $("pairHint");
-    if (h)
-      h.hidden = !!paired;
+    if (h) h.hidden = !!paired;
     updateEmptyState();
     const b = $("pairBtn");
-    if (b)
-      b.textContent = paired ? "\u{1F517} Pair again (or another phone)" : "\u{1F517} Pair this desktop with my phone";
+    if (b) b.textContent = paired ? "\u{1F517} Pair again (or another phone)" : "\u{1F517} Pair this desktop with my phone";
   }
   function updateForgetBtn() {
     const b = $("forgetSecretBtn");
-    if (b)
-      b.hidden = !(window.electronSecret && (paired || lastDavCreds));
+    if (b) b.hidden = !(window.electronSecret && (paired || lastDavCreds));
   }
   async function davDeleteFile(p) {
     const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(p), { method: "DELETE" });
-    if (!r.ok && r.status !== 404)
-      throw new Error("DELETE " + p + " \u2192 HTTP " + r.status);
+    if (!r.ok && r.status !== 404) throw new Error("DELETE " + p + " \u2192 HTTP " + r.status);
   }
   var PAIR_TTL_SEC = 540;
   var PAIR_POLL_MS = 3e3;
@@ -2029,17 +1911,14 @@ ${rBlocks.join(",\n")}
     $("pairModalClose").hidden = true;
     $("pairModalCancel").hidden = false;
     setModalBusy(false);
-    if (davConnected)
-      startPairSession();
-    else
-      renderConnectStep();
+    if (davConnected) startPairSession();
+    else renderConnectStep();
     focusModal();
   }
   async function closePairModal(cancelled) {
     stopPairing();
     $("pairModal").hidden = true;
-    if (lastFocus && lastFocus.focus)
-      lastFocus.focus();
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
     if (cancelled && !paired) {
       hideFolders();
       try {
@@ -2048,9 +1927,8 @@ ${rBlocks.join(",\n")}
       }
       davConnected = false;
       lastDavCreds = null;
-      if (window.electronWebdav)
-        window.electronWebdav.clear().catch(() => {
-        });
+      if (window.electronWebdav) window.electronWebdav.clear().catch(() => {
+      });
       $("davDisconnectBtn").hidden = true;
       $("davStatus").textContent = "Disconnected.";
       updateForgetBtn();
@@ -2070,8 +1948,7 @@ ${rBlocks.join(",\n")}
     <span id="pairModalStatus" class="status" role="status"></span>`;
     $("davEmail").value = prefill.login || "";
     $("davServer").value = prefill.server && prefill.server !== "https://murena.io" ? prefill.server : "";
-    if (prefill.error)
-      $("pairModalStatus").textContent = prefill.error;
+    if (prefill.error) $("pairModalStatus").textContent = prefill.error;
     const go = async () => {
       const creds = {
         login: $("davEmail").value.trim(),
@@ -2081,24 +1958,19 @@ ${rBlocks.join(",\n")}
       $("pairConnectBtn").disabled = true;
       renderCheckStep();
       const ok = await doDavConnect(creds);
-      if ($("pairModal").hidden)
-        return;
-      if (ok)
-        startPairSession();
-      else
-        renderConnectStep({ login: creds.login, server: creds.server, error: $("davStatus").textContent });
+      if ($("pairModal").hidden) return;
+      if (ok) startPairSession();
+      else renderConnectStep({ login: creds.login, server: creds.server, error: $("davStatus").textContent });
     };
     $("pairConnectBtn").onclick = go;
     $("davPassword").addEventListener("keydown", (e) => {
-      if (e.key === "Enter")
-        go();
+      if (e.key === "Enter") go();
     });
     (prefill.login ? $("davPassword") : $("davEmail")).focus();
   }
   function setModalBusy(busy) {
     document.querySelectorAll("#pairModal .modal-actions button").forEach((b) => {
-      if (b.id !== "pairModalCancel")
-        b.disabled = busy;
+      if (b.id !== "pairModalCancel") b.disabled = busy;
     });
   }
   function renderCheckStep() {
@@ -2116,15 +1988,13 @@ ${rBlocks.join(",\n")}
   }
   function stopPairing() {
     const pr = pairing;
-    if (!pr)
-      return;
+    if (!pr) return;
     pairing = null;
     clearInterval(pr.timer);
     wipeSession(pr.sess);
     pr.passphrase = null;
-    if (davConnected)
-      davDeleteFile(pr.respPath).catch(() => {
-      });
+    if (davConnected) davDeleteFile(pr.respPath).catch(() => {
+    });
   }
   function renderQrStep(pr) {
     setModalBusy(false);
@@ -2147,8 +2017,7 @@ ${rBlocks.join(",\n")}
   }
   function updateQrCountdown(pr) {
     const el = $("pairExpiry");
-    if (!el || pr.phase !== "wait-resp")
-      return;
+    if (!el || pr.phase !== "wait-resp") return;
     const left = Math.max(0, pr.sess.exp - Math.floor(Date.now() / 1e3));
     el.textContent = `This code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   }
@@ -2181,8 +2050,7 @@ ${rBlocks.join(",\n")}
   }
   function renderFailedStep(msg) {
     stopPairing();
-    if (!paired)
-      hideFolders();
+    if (!paired) hideFolders();
     setModalBusy(false);
     $("pairModalCancel").hidden = true;
     $("pairModalClose").hidden = false;
@@ -2193,26 +2061,20 @@ ${rBlocks.join(",\n")}
     $("pairRetryBtn").onclick = () => {
       $("pairModalCancel").hidden = false;
       $("pairModalClose").hidden = true;
-      if (davConnected)
-        startPairSession();
-      else
-        renderConnectStep(lastDavCreds || {});
+      if (davConnected) startPairSession();
+      else renderConnectStep(lastDavCreds || {});
     };
     $("pairRetryBtn").focus();
   }
   async function pollPairing() {
     const pr = pairing;
-    if (!pr || pr.busy)
-      return;
+    if (!pr || pr.busy) return;
     pr.busy = true;
     try {
-      if (pr.phase === "wait-resp")
-        await pollResponse(pr);
-      else
-        await pollSealed(pr);
+      if (pr.phase === "wait-resp") await pollResponse(pr);
+      else await pollSealed(pr);
     } catch (e) {
-      if (pairing === pr)
-        renderFailedStep(e.message);
+      if (pairing === pr) renderFailedStep(e.message);
     } finally {
       pr.busy = false;
     }
@@ -2228,8 +2090,7 @@ ${rBlocks.join(",\n")}
     } catch (e) {
       return;
     }
-    if (pairing !== pr || !r.ok)
-      return;
+    if (pairing !== pr || !r.ok) return;
     const text = await r.text();
     let resp;
     try {
@@ -2259,27 +2120,22 @@ ${rBlocks.join(",\n")}
     let tree;
     try {
       const r = await apiFetch("/api/webdav/scan?path=" + encodeURIComponent(DAV_ROOT + "/solo"));
-      if (!r.ok)
-        return;
+      if (!r.ok) return;
       tree = (await r.json()).tree;
     } catch (e) {
       return;
     }
     for (const f of collectSealed(tree)) {
-      if (pairing !== pr)
-        return;
-      if (pr.tried.get(f.path) === f.mtime)
-        continue;
+      if (pairing !== pr) return;
+      if (pr.tried.get(f.path) === f.mtime) continue;
       pr.tried.set(f.path, f.mtime);
       try {
         await openSealed(f, pr.passphrase);
       } catch (e) {
-        if (/HTTP/.test(e.message))
-          pr.tried.delete(f.path);
+        if (/HTTP/.test(e.message)) pr.tried.delete(f.path);
         continue;
       }
-      if (pairing !== pr)
-        return;
+      if (pairing !== pr) return;
       await completePairing(pr, f);
       return;
     }
@@ -2298,8 +2154,7 @@ ${rBlocks.join(",\n")}
     updateForgetBtn();
     sealedSets = null;
     activeStore = dirOf(file.path);
-    if (appMode === "murena")
-      await refreshScan();
+    if (appMode === "murena") await refreshScan();
     renderDoneStep();
   }
   function parseSavedPairing(value) {
@@ -2315,26 +2170,21 @@ ${rBlocks.join(",\n")}
   var lastFocus = null;
   function focusModal() {
     const f = $("pairModal").querySelector("input, button:not([hidden]):not([disabled])");
-    if (f)
-      f.focus();
+    if (f) f.focus();
   }
   function dismissPairModal() {
-    if ($("pairModal").hidden)
-      return;
+    if ($("pairModal").hidden) return;
     closePairModal($("pairModalClose").hidden);
   }
   document.addEventListener("keydown", (e) => {
-    if ($("pairModal").hidden)
-      return;
+    if ($("pairModal").hidden) return;
     if (e.key === "Escape") {
       dismissPairModal();
       return;
     }
-    if (e.key !== "Tab")
-      return;
+    if (e.key !== "Tab") return;
     const items = [...$("pairModal").querySelectorAll("button, input, summary, select")].filter((x) => !x.disabled && x.offsetParent !== null);
-    if (!items.length)
-      return;
+    if (!items.length) return;
     const first = items[0], last = items[items.length - 1];
     if (e.shiftKey && document.activeElement === first) {
       e.preventDefault();
@@ -2345,8 +2195,7 @@ ${rBlocks.join(",\n")}
     }
   });
   $("pairModal").addEventListener("click", (e) => {
-    if (e.target === e.currentTarget)
-      dismissPairModal();
+    if (e.target === e.currentTarget) dismissPairModal();
   });
   $("pairBtn").onclick = openPairModal;
   $("emptyPairBtn").onclick = openPairModal;
@@ -2359,9 +2208,8 @@ ${rBlocks.join(",\n")}
     });
     davConnected = false;
     lastDavCreds = null;
-    if (window.electronWebdav)
-      await window.electronWebdav.clear().catch(() => {
-      });
+    if (window.electronWebdav) await window.electronWebdav.clear().catch(() => {
+    });
     $("davDisconnectBtn").hidden = true;
     setDevTitle("\u{1F438} murena live");
     $("davStatus").textContent = "Disconnected.";
@@ -2380,13 +2228,11 @@ ${rBlocks.join(",\n")}
   $("rightCollapse").onclick = () => toggleDock("right-collapsed");
   $("rightTab").onclick = () => toggleDock("right-collapsed");
   async function boot() {
-    if (window.electronStore)
-      renderImportHistory();
+    if (window.electronStore) renderImportHistory();
     if (window.electronSecret) {
       try {
         const r = await window.electronSecret.get();
-        if (r && r.available && r.value)
-          paired = parseSavedPairing(r.value);
+        if (r && r.available && r.value) paired = parseSavedPairing(r.value);
       } catch (e) {
       }
     }
@@ -2396,25 +2242,21 @@ ${rBlocks.join(",\n")}
         const r = await window.electronWebdav.get();
         if (r && r.available && r.value) {
           const c = JSON.parse(r.value);
-          if (c && c.login && c.password)
-            connected = await doDavConnect(c, { persist: false });
+          if (c && c.login && c.password) connected = await doDavConnect(c, { persist: false });
         }
       } catch (e) {
       }
     }
     updatePairHint();
     updateForgetBtn();
-    if (!connected)
-      await refreshScan();
+    if (!connected) await refreshScan();
   }
   $("forgetSecretBtn").onclick = async () => {
     stopPairing();
-    if (window.electronSecret)
-      await window.electronSecret.clear().catch(() => {
-      });
-    if (window.electronWebdav)
-      await window.electronWebdav.clear().catch(() => {
-      });
+    if (window.electronSecret) await window.electronSecret.clear().catch(() => {
+    });
+    if (window.electronWebdav) await window.electronWebdav.clear().catch(() => {
+    });
     await apiFetch("/api/webdav/logout").catch(() => {
     });
     paired = null;
@@ -2423,10 +2265,8 @@ ${rBlocks.join(",\n")}
     sealedSets = null;
     sealedMeta = null;
     activeStore = null;
-    for (const k of Object.keys(sealedCache))
-      delete sealedCache[k];
-    if (appMode === "murena")
-      clearTrace();
+    for (const k of Object.keys(sealedCache)) delete sealedCache[k];
+    if (appMode === "murena") clearTrace();
     $("davDisconnectBtn").hidden = true;
     updateForgetBtn();
     await refreshScan();

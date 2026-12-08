@@ -220,6 +220,18 @@ async function run() {
   await waitFor(`/Trace 5 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 're-sealed trace');
   ok('re-sealed trace picked up on refresh');
 
+  // Date range filter: from 10:03 UTC keeps 2 of the 5 trace points (1 min apart); "All" restores them.
+  await js(`(() => {
+    const d = new Date(Date.UTC(2026, 11, 7, 10, 3));
+    const i = document.getElementById('rangeFrom');
+    i.value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    i.dispatchEvent(new Event('change'));
+  })()`);
+  await waitFor(`/^2 of 5 trace point/.test(document.getElementById('rangeInfo').textContent)`, 'date range applied');
+  await js(`document.getElementById('rangeAll').click()`);
+  await waitFor(`document.getElementById('rangeInfo').hidden`, 'date range reset');
+  ok('date range filter: 2 of 5 points, then All');
+
   // Phone re-paired with another desktop: the copy is sealed with a different key.
   putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(3), 'another-desktop-key'));
   await js(`document.getElementById('refreshBtn').click()`);

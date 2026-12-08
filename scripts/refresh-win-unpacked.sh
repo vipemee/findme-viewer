@@ -11,10 +11,11 @@ EXE="$D/HopMap Viewer.exe"
 npm run build
 taskkill //IM "HopMap Viewer.exe" //F >/dev/null 2>&1 || true
 
-if [ ! -f "$EXE" ]; then
+# (Re)copy the Electron runtime when it is missing or its version changed.
+if [ ! -f "$EXE" ] || ! cmp -s node_modules/electron/dist/version "$D/version"; then
   mkdir -p "$D"
   cp -r node_modules/electron/dist/. "$D/"
-  mv "$D/electron.exe" "$EXE"
+  mv -f "$D/electron.exe" "$EXE"
 fi
 
 A="$D/resources/app"

@@ -43,33 +43,33 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [ ] Per-launch random API token (header + page injection) on top of the Host/Origin/client-header
   checks (work plan W0-4; judged redundant for now)
 - [~] PBKDF2 Web Worker: NOT needed as described: WebCrypto deriveKey already runs off the main thread in Chromium. If a freeze remains it is JSON.parse + drawTraceSets: profile that instead (W1)
-- [ ] Wipe `paired.passphrase` string handling: JS strings can't be zeroed, keep the lifetime short
+- [x] Wipe `paired.passphrase` string handling: JS strings can't be zeroed, keep the lifetime short
   (document the limit in a threat-model note)
-- [ ] Threat-model note in `docs/` (what the server, another local user, a malicious page can see)
-- [ ] `npm audit`: review the remaining advisories after the dependency upgrades below
+- [x] Threat-model note in `docs/THREAT-MODEL.md` (what the server, another local user, a malicious page can see)
+- [~] `npm audit`: runtime deps have 0 advisories (checked in CI); 12 remain in electron-builder build-time transitive deps (glob, tar, minimatch). Review: after the dependency upgrades below
 
 ## 4. Dependencies and build
 
-- [ ] Upgrade **Electron 33** (end of life) to a supported major
-  - [ ] then use native WebCrypto X25519 (Chromium 133+) and delete `src/x25519.mjs`
+- [x] Upgrade **Electron 33** to 45.6.1 (2026-12-08; unit + e2e pass; its installer needs Node >= 22.12, so the zip was downloaded by hand and its sha256 checked)
+  - [ ] DEFERRED: native WebCrypto X25519 and delete `src/x25519.mjs` (needs an async API and pkcs8 import of raw keys; reworks the §13 vector tests and the RNG-pinning e2e; low gain)
     (keep the §13 test: it validates either implementation)
-  - [ ] re-run `npm run test:e2e` (it depends on `safeStorage` and the IPC guard)
-- [ ] Bump `esbuild` (0.17 has an advisory) and `electron-builder`
+  - [x] re-run `npm run test:e2e` (it depends on `safeStorage` and the IPC guard)
+- [x] Bump `esbuild` (0.28.2) and `electron-builder` (26.18.0)
 - [~] Full `npm run dist` fails here (winCodeSign needs symlink privilege): enable Windows
   developer mode or build in CI; until then the manual `release/win-unpacked` refresh in AGENTS.md
 - [ ] Linux targets (AppImage, deb): never built since the rename; build and smoke-test on Linux
   (path handling, `safeStorage` backend, `Esc`/focus behaviour)
-- [ ] CI: build the bundle, run `test:unit`, `test:e2e`, and fail if `public/bundle.js` differs
+- [x] CI (.github/workflows/ci.yml, not yet run on GitHub): build the bundle, run `test:unit`, `test:e2e`, and fail if `public/bundle.js` differs
   from the source (or stop committing it) (W2)
 - [ ] Release assets: names and update channel for `hopmap-viewer` (first GitHub Release)
 - [x] `.gitattributes` (`* text=auto eol=lf`) to stop the LF/CRLF warnings on every commit
-- [ ] Node: system Node is v15; document one supported way to run tests (currently Electron's Node via
+- [x] Node: system Node is v15; document one supported way to run tests (currently Electron's Node via
   `ELECTRON_RUN_AS_NODE=1`)
 
 ## 5. Features and UX
 
 - [x] Map loading indicator (tiles + decryption) (W3)
-- [~] Timeline controls: fit-to-trace button done, date-range filter open (W3)
+- [x] Timeline controls: fit-to-trace button + date-range filter (From/To, 1 h, 24 h, All) (W3)
 - [ ] Per-motion-mode segment colours, once the app's A3 motion types exist (W3)
 - [x] Show how stale the copy is more visibly (e.g. orange badge when `exportedAt` is older than
   2× the phone's re-seal interval)
@@ -93,8 +93,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 ## 7. Documentation
 
 - [ ] README screenshots of the new pairing steps
-- [ ] `docs/` ADR: why the viewer receives a sealed copy instead of joining the MLS group
-- [ ] Explain in the README that the app is server-free and relies on the user's Murena
+- [x] `docs/ADR-0001-sealed-copy.md`, ADR: why the viewer receives a sealed copy instead of joining the MLS group
+- [x] Explain in the README that the app is server-free and relies on the user's Murena
   workspace (open "later" item shared with the app)
 - [ ] Keep AGENTS.md in sync after each item above (it is gitignored: it is local guidance only)
 

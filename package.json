@@ -18,9 +18,9 @@
   "author": "",
   "license": "AGPL-3.0-only",
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
-    "esbuild": "^0.17.19"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
   },
   "private": true,
   "build": {

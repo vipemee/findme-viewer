@@ -16,6 +16,11 @@ so no Node.js install is needed on the user's machine. The same UI also runs as 
   The only network traffic is OSM tiles and the WebDAV calls to your own Murena account.
 - Decryption: 100% in the window (WebCrypto). No Google services, no analytics, no tracker.
 - License: AGPL-3.0-only (see `LICENSE`).
+- **No HopMap server**: neither the app nor this viewer talks to a HopMap service. Everything goes
+  through *your own* Murena workspace (WebDAV), which only ever stores ciphertext. See
+  [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) for who can see what, and
+  [`docs/ADR-0001-sealed-copy.md`](docs/ADR-0001-sealed-copy.md) for why the viewer reads a sealed
+  copy instead of joining the phone's encrypted group.
 
 ## Run: desktop (Electron)
 
@@ -85,8 +90,11 @@ npm start & npm test   # the same + the local HTTP API (needs the server running
 npm run test:e2e    # whole pairing + relaunch in the real Electron app, against a fake WebDAV server
 ```
 
-If your system Node is older, run the unit tests with Electron's Node:
-`ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron test/pairing-v2.test.mjs`.
+Supported way to run them: **Node 22.12 or newer** (what CI uses; Electron 45's installer also needs it).
+If your system Node is older, run a test with Electron's own Node, which needs no separate install:
+`ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron test/pairing-v2.test.mjs`
+(Windows: `electron.exe`). CI (`.github/workflows/ci.yml`) builds the bundle and fails if the committed
+`public/bundle.js` differs, runs `test:unit`, `npm audit --omit=dev`, and `test:e2e` on Windows.
 
 ## Release builds
 

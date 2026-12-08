@@ -333,6 +333,17 @@ tr.cat-vehicle td:first-child { color: var(--water-700); font-weight: 600; }
 tr.cat-walking td:first-child { color: var(--g-600); font-weight: 600; }
 tr.cat-stopped td:first-child { color: var(--amber); font-weight: 600; }
 
+/* date range filter (right dock) */
+.range { margin: 0 0 10px; }
+.range-row { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.range label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.range input { flex: 1; min-width: 0; max-width: 190px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font: inherit; font-size: 12px; }
+.range input:focus-visible { box-shadow: var(--focus); outline: none; }
+.range-presets { display: flex; gap: 6px; margin-top: 6px; }
+.chip { padding: 3px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink); cursor: pointer; font-size: 12px; }
+.chip:hover { border-color: var(--g-400); background: var(--g-100); }
+.chip.on { background: var(--g-600); border-color: var(--g-600); color: #fff; }
+
 /* polish */
 .tab, #topbar .viewtabs .tab { white-space: nowrap; }
 #sidebar input[type=file]::file-selector-button {

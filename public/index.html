@@ -134,6 +134,18 @@
         <button id="modeFiltered" class="on">Filtered trace</button>
         <button id="modeRaw">Raw</button>
       </div>
+      <div class="range" role="group" aria-label="Date range">
+        <div class="range-row">
+          <label>From <input type="datetime-local" id="rangeFrom"></label>
+          <label>To <input type="datetime-local" id="rangeTo"></label>
+        </div>
+        <div class="range-presets">
+          <button id="range1h" class="chip" title="Last hour of the trace">1 h</button>
+          <button id="range24h" class="chip" title="Last 24 hours of the trace">24 h</button>
+          <button id="rangeAll" class="chip" title="Show the whole trace">All</button>
+        </div>
+        <p id="rangeInfo" class="hint" hidden></p>
+      </div>
       <button id="rejectedToggle" class="toggle on" disabled>⚠ Rejected points</button>
       <button id="downloadGeojson" class="toggle" disabled>⬇ Download GeoJSON (decrypted, local)</button>
       <p class="hint"><kbd>←</kbd> <kbd>→</kbd> (map focused) step through the selected trace's points. The rejected toggle is only available in raw mode.</p>
