@@ -100,6 +100,14 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 ## Done (reference)
 
+- [x] "Pond" redesign after `hopmap/HOPMAP-ICON-CONCEPT.html` (2026-12-08): design tokens in `public/style.css`
+  (frog green / lily-pad / water blue), new icon (`electron/icon.svg` → `icon.png`, `icon.ico`, `public/icon.*`,
+  stamped on the exe with rcedit by `scripts/refresh-win-unpacked.sh`), dashed hop arcs + fading lily pads +
+  frog marker on the latest point, hopping frog in the replay, empty-state card with a "Pair" call to action,
+  top bar (tabs + device title) that no longer overlaps, floating map controls, calmer status pill.
+  Open: group-member frog colours (`frogIcon(fill, stroke)` is ready), arcs computed in a worker (fine up to
+  ~5000 points), dark map style, French UI.
+
 - [x] Pairing v2 viewer side, §13 vectors, RFC 7748, e2e in Electron (`47aa047`)
 - [x] HopMap rename in code, docs, app id, product name, launcher target (`47aa047`)
 - [x] W0-1 Close button, W0-2 spinner forever, W0-3 relaunch, W0-4 security (`12d289d`, `47aa047`)

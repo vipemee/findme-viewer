@@ -10,9 +10,12 @@
 </head>
 <body>
   <aside id="sidebar">
-    <div class="dock-head"><h1>HopMap Viewer</h1><button id="leftCollapse" class="collapse" title="Collapse panel" aria-label="Collapse left panel">◀</button></div>
+    <div class="dock-head">
+      <div class="brand"><img src="/icon.svg" alt="" width="34" height="34"><h1>HopMap Viewer<small>your phone's trace, hop by hop</small></h1></div>
+      <button id="leftCollapse" class="collapse" title="Collapse panel" aria-label="Collapse left panel">◀</button>
+    </div>
     <div class="tabs">
-      <button id="tabMurena" class="tab on">🔴 Murena live</button>
+      <button id="tabMurena" class="tab on">🐸 Murena live</button>
       <button id="tabImport" class="tab">📥 Import backup</button>
     </div>
 
@@ -34,13 +37,12 @@
     <div id="viewMurena">
       <p class="root" id="rootPath">loading…</p>
 
-      <p class="hint">No passphrase to type here: pair this desktop with your phone and the
-      trace opens automatically. Nothing is sent anywhere except map tiles and the WebDAV calls
-      to your own Murena account.</p>
-      <p>
-        <button id="pairBtn" class="mini">🔗 Pair this desktop with my phone</button>
-        <button id="davDisconnectBtn" class="mini" hidden>Disconnect</button>
-      </p>
+      <p class="hint">Pair once with your phone, then the trace opens by itself. Nothing leaves this
+      computer except map tiles and the calls to your own Murena account.</p>
+      <div class="actions">
+        <button id="pairBtn">🔗 Pair this desktop with my phone</button>
+        <button id="davDisconnectBtn" class="mini ghost" hidden>Disconnect</button>
+      </div>
       <p id="pairHint" class="warn-box" hidden>⚠ This desktop is not paired with your phone yet. If you lose your phone, you won’t be able to see where it is from here. Pair it now, while you still have it.</p>
       <span id="davStatus" class="status" role="status" aria-live="polite"></span>
 
@@ -69,17 +71,36 @@
     </details>
   </aside>
   <main id="main">
-    <div id="devTitle" class="dev-title" hidden></div>
-    <div class="tabs viewtabs">
-      <button id="viewMap" class="tab on">🗺 Map</button>
-      <button id="viewAnalysis" class="tab">📋 Backup analysis</button>
-      <button id="viewPhases" class="tab">🧭 Phases</button>
+    <div id="topbar">
+      <div class="tabs viewtabs">
+        <button id="viewMap" class="tab on">🗺 Map</button>
+        <button id="viewAnalysis" class="tab">📋 Backup analysis</button>
+        <button id="viewPhases" class="tab">🧭 Phases</button>
+      </div>
+      <div id="devTitle" class="dev-title" hidden></div>
     </div>
     <div id="mapWrap">
     <div id="map">
-    <button id="fitBtn" title="Fit the map to the whole trace" aria-label="Fit the map to the whole trace">⤢</button>
-    <div id="mapBusy" class="map-busy" role="status" aria-live="polite" hidden>Loading trace…</div>
-    <button id="followBtn"class="on" title="Back to auto-centering on the latest position" aria-label="Follow the latest position">🎯</button>
+    <div class="map-controls">
+      <button id="followBtn" class="mapbtn on" title="Follow the latest position" aria-label="Follow the latest position">🎯</button>
+      <button id="fitBtn" class="mapbtn" title="Fit the map to the whole trace" aria-label="Fit the map to the whole trace">⤢</button>
+    </div>
+    <div id="mapBusy" class="map-busy" role="status" aria-live="polite" hidden><span class="spinner"></span>Loading trace…</div>
+    <div id="emptyState" class="empty-state" hidden>
+      <div class="empty-card">
+        <svg class="frog" viewBox="-20 -16 40 34" aria-hidden="true">
+          <ellipse cx="0" cy="4" rx="14" ry="9" fill="#3cb371" stroke="#1d6b42" stroke-width="2"/>
+          <circle cx="-7" cy="-6" r="5" fill="#3cb371" stroke="#1d6b42" stroke-width="2"/>
+          <circle cx="7" cy="-6" r="5" fill="#3cb371" stroke="#1d6b42" stroke-width="2"/>
+          <circle cx="-7" cy="-7" r="2" fill="#fff"/><circle cx="7" cy="-7" r="2" fill="#fff"/>
+          <circle cx="-7" cy="-7" r="1" fill="#111"/><circle cx="7" cy="-7" r="1" fill="#111"/>
+        </svg>
+        <h2>No trace on the pond yet</h2>
+        <p>Pair this desktop with your phone once, and its trace shows up here, end-to-end encrypted. If you lose your phone, this is how you find it.</p>
+        <button id="emptyPairBtn" class="cta">🔗 Pair with my phone</button>
+        <button id="emptyImportBtn" class="alt">or import a backup file</button>
+      </div>
+    </div>
     <div id="replayBar" hidden>
       <button id="playBtn" title="Play / pause" aria-label="Play or pause the replay">▶</button>
       <input type="range" id="seek" aria-label="Replay position" min="0" max="0" value="0" step="1">
@@ -107,7 +128,7 @@
   </main>
   <aside id="rightDock">
     <div class="dock-head"><h2>Trace &amp; point</h2><button id="rightCollapse" class="collapse" title="Collapse panel" aria-label="Collapse right panel">▶</button></div>
-    <div id="modeBadge" class="mode-badge">🔴 murena live</div>
+    <div id="modeBadge" class="mode-badge">🐸 murena live</div>
     <div class="dock-body">
       <div class="seg">
         <button id="modeFiltered" class="on">Filtered trace</button>

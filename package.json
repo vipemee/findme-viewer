@@ -43,6 +43,7 @@
       }
     ],
     "linux": {
+      "icon": "electron/icon.png",
       "target": [
         "AppImage",
         "deb"

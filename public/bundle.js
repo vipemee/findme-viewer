@@ -293,7 +293,7 @@
       hideFolders();
       updatePairHint();
       if (!paired)
-        setStatus("Pair this desktop with your phone (\u{1F517}) to connect to your Murena workspace and see the trace.", "");
+        setStatus("", "");
       return;
     }
     let j;
@@ -399,7 +399,7 @@
   }
   function selectStore(p) {
     activeStore = p;
-    setDevTitle("\u{1F534} " + deviceTitle(p));
+    setDevTitle("\u{1F438} " + deviceTitle(p));
     const sel = $("deviceSelect");
     if (sel && [...sel.options].some((o) => o.value === p))
       sel.value = p;
@@ -473,7 +473,7 @@
     sealedSets = entry.sets;
     if (changed || !traceLayer)
       drawTraceSets(sealedSets);
-    setDevTitle("\u{1F534} " + deviceTitle(storePath));
+    setDevTitle("\u{1F438} " + deviceTitle(storePath));
     setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
   }
   function setMapBusy(on) {
@@ -509,6 +509,83 @@
   var rawNavPts = [];
   var provGroups = /* @__PURE__ */ new Map();
   var rawIdxOf = /* @__PURE__ */ new Map();
+  var HOP = { arc: "#2e8b57", pad: "#5fae7a", padEdge: "#1d6b42" };
+  function frogIcon(fill = "#3cb371", stroke = "#1d6b42") {
+    const html = `<svg width="36" height="32" viewBox="-18 -14 36 32" aria-hidden="true">
+    <ellipse cx="0" cy="4" rx="14" ry="9" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
+    <circle cx="-7" cy="-6" r="5" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
+    <circle cx="7" cy="-6" r="5" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
+    <circle cx="-7" cy="-7" r="2" fill="#fff"/><circle cx="7" cy="-7" r="2" fill="#fff"/>
+    <circle cx="-7" cy="-7" r="1" fill="#111"/><circle cx="7" cy="-7" r="1" fill="#111"/></svg>`;
+    return L.divIcon({ className: "frog-icon", html, iconSize: [36, 32], iconAnchor: [18, 24], popupAnchor: [0, -22] });
+  }
+  function setFrogHop(marker, on) {
+    const el = marker && marker.getElement && marker.getElement();
+    if (el)
+      el.classList.toggle("hop", !!on);
+  }
+  function hopArc(a, b, n) {
+    const k = Math.cos((a[0] + b[0]) / 2 * Math.PI / 180) || 1;
+    const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
+    const len = Math.hypot(dx, dy);
+    if (len === 0)
+      return [a, b];
+    let px = -dy / len, py = dx / len;
+    if (py < 0 || py === 0 && px < 0) {
+      px = -px;
+      py = -py;
+    }
+    const h = 0.28 * len;
+    const c = [(a[0] + b[0]) / 2 + py * h, (a[1] + b[1]) / 2 + px * h / k];
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, u = 1 - t;
+      out.push([u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]);
+    }
+    return out;
+  }
+  function addHopTrace(layer, pts, onPadClick) {
+    const n = pts.length;
+    const BUCKETS = 6;
+    const samples = n > 3e3 ? 4 : 10;
+    const buckets = Array.from({ length: BUCKETS }, () => []);
+    for (let i = 1; i < n; i++) {
+      const age = Math.min(BUCKETS - 1, Math.floor((i - 1) / Math.max(1, n - 1) * BUCKETS));
+      buckets[age].push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
+    }
+    buckets.forEach((lines, b) => {
+      if (!lines.length)
+        return;
+      L.polyline(lines, {
+        color: HOP.arc,
+        weight: 3,
+        dashArray: "2 7",
+        lineCap: "round",
+        opacity: 0.3 + 0.7 * (b / (BUCKETS - 1)),
+        interactive: false
+      }).addTo(layer);
+    });
+    const radius = n > 5e3 ? 3 : 5;
+    pts.forEach((p, i) => {
+      const fade = n > 1 ? i / (n - 1) : 1;
+      const pad = L.circleMarker([p.lat, p.lon], {
+        radius,
+        color: HOP.padEdge,
+        weight: 1,
+        fillColor: HOP.pad,
+        fillOpacity: 0.35 + 0.65 * fade,
+        opacity: 0.4 + 0.6 * fade
+      }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] });
+      if (onPadClick)
+        pad.on("click", () => onPadClick(i));
+      pad.addTo(layer);
+    });
+  }
+  function updateEmptyState() {
+    const el = $("emptyState");
+    if (el)
+      el.hidden = !(appMode === "murena" && !traceLayer && !paired);
+  }
   function clearTrace() {
     stopReplay();
     rejectedCauseMap.clear();
@@ -541,6 +618,7 @@
       map.removeControl(window._traceLayerControl);
       window._traceLayerControl = null;
     }
+    updateEmptyState();
   }
   var replay = null;
   function stopReplay() {
@@ -562,7 +640,7 @@
     const seek = $("seek");
     seek.max = String(pts.length - 1);
     seek.value = "0";
-    const marker = L.circleMarker([pts[0].lat, pts[0].lon], { radius: 8, color: "#ef4444", fillColor: "#ef4444", fillOpacity: 1 });
+    const marker = L.marker([pts[0].lat, pts[0].lon], { icon: frogIcon("#f2b705", "#a87b00"), keyboard: false, zIndexOffset: 500 });
     marker.addTo(map);
     replay = { pts, marker, raf: null, playing: false, pos: 0 };
     updateReplayLabel();
@@ -582,6 +660,7 @@
       return;
     replay.playing = !replay.playing;
     $("playBtn").textContent = replay.playing ? "\u23F8" : "\u25B6";
+    setFrogHop(replay.marker, replay.playing);
     if (replay.playing) {
       if (replay.pos >= replay.pts.length - 1)
         replay.pos = 0;
@@ -599,6 +678,7 @@
         if (i >= pts.length - 1) {
           replay.pos = pts.length - 1;
           replay.playing = false;
+          setFrogHop(replay.marker, false);
           $("playBtn").textContent = "\u25B6";
           updateReplayLabel();
           drawReplayMarker();
@@ -993,17 +1073,15 @@ ${rBlocks.join(",\n")}
     startReplay(pts);
     traceLayer = L.layerGroup();
     const latlngs = pts.map((p) => [p.lat, p.lon]);
-    L.polyline(latlngs, { color: "#3b82f6", weight: 4, opacity: 0.8 }).addTo(traceLayer);
-    for (const p of pts) {
-      L.circleMarker([p.lat, p.lon], { radius: 4, color: "#1d4ed8", fillOpacity: 0.9 }).bindTooltip(p.ts ? fmtTs(p.ts) : "", { direction: "top", offset: [0, -6] }).addTo(traceLayer);
-    }
+    addHopTrace(traceLayer, pts, null);
     const last = pts[pts.length - 1];
     const acc = last.f.properties?.accuracy_m;
-    const marker = L.marker([last.lat, last.lon]).addTo(traceLayer);
+    const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
     marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
     if (acc)
-      L.circle([last.lat, last.lon], { radius: acc, color: "#3b82f6", opacity: 0.3, fillOpacity: 0.05 }).addTo(traceLayer);
+      L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
+    updateEmptyState();
     if (followPosition) {
       const zoom = Math.max(map.getZoom(), 14);
       map.setView([last.lat, last.lon], zoom);
@@ -1042,16 +1120,13 @@ ${rBlocks.join(",\n")}
     const filteredLayer = L.layerGroup();
     if (filteredPts.length) {
       const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
-      L.polyline(latlngs, { color: "#3b82f6", weight: 4, opacity: 0.8 }).addTo(filteredLayer);
-      filteredPts.forEach((p, i) => {
-        L.circleMarker([p.lat, p.lon], { radius: 4, color: "#1d4ed8", fillOpacity: 0.9 }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] }).on("click", () => userStepTo(i)).addTo(filteredLayer);
-      });
+      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i));
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
-      const marker = L.marker([last.lat, last.lon]).addTo(filteredLayer);
+      const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(filteredLayer);
       marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
       if (acc)
-        L.circle([last.lat, last.lon], { radius: acc, color: "#3b82f6", opacity: 0.3, fillOpacity: 0.05 }).addTo(filteredLayer);
+        L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
         map.setView([last.lat, last.lon], zoom);
@@ -1066,6 +1141,7 @@ ${rBlocks.join(",\n")}
     syncModeLayers();
     if ($("downloadGeojson"))
       $("downloadGeojson").disabled = false;
+    updateEmptyState();
     const navPts = currentStepPts();
     if (navPts.length)
       stepTo(navPts.length - 1);
@@ -1207,7 +1283,7 @@ ${rBlocks.join(",\n")}
       const badge = $("modeBadge");
       if (badge) {
         if (mode === "murena") {
-          badge.textContent = "\u{1F534} murena live";
+          badge.textContent = "\u{1F438} murena live";
           badge.classList.remove("import");
         } else {
           badge.textContent = lastImported ? `\u{1F4E5} ${lastImported}` : "\u{1F4E5} import backup";
@@ -1218,7 +1294,7 @@ ${rBlocks.join(",\n")}
       if (anaTab)
         anaTab.style.display = mode === "murena" ? "none" : "";
       if (mode === "murena") {
-        setDevTitle(activeStore ? "\u{1F534} " + deviceTitle(activeStore) : "\u{1F534} murena live");
+        setDevTitle(activeStore ? "\u{1F438} " + deviceTitle(activeStore) : "\u{1F438} murena live");
         startLive();
       } else {
         stopLive();
@@ -1928,6 +2004,7 @@ ${rBlocks.join(",\n")}
     const h = $("pairHint");
     if (h)
       h.hidden = !!paired;
+    updateEmptyState();
     const b = $("pairBtn");
     if (b)
       b.textContent = paired ? "\u{1F517} Pair again (or another phone)" : "\u{1F517} Pair this desktop with my phone";
@@ -2272,6 +2349,8 @@ ${rBlocks.join(",\n")}
       dismissPairModal();
   });
   $("pairBtn").onclick = openPairModal;
+  $("emptyPairBtn").onclick = openPairModal;
+  $("emptyImportBtn").onclick = () => $("tabImport").click();
   $("pairModalCancel").onclick = () => closePairModal(true);
   $("pairModalClose").onclick = () => closePairModal(false);
   $("davDisconnectBtn").onclick = async () => {
@@ -2284,7 +2363,7 @@ ${rBlocks.join(",\n")}
       await window.electronWebdav.clear().catch(() => {
       });
     $("davDisconnectBtn").hidden = true;
-    setDevTitle("\u{1F534} murena live");
+    setDevTitle("\u{1F438} murena live");
     $("davStatus").textContent = "Disconnected.";
     updateForgetBtn();
     hideFolders();
