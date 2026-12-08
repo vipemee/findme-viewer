@@ -9,12 +9,12 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 ## 1. Finish the rename and the hand-over (blocking for daily use)
 
-- [~] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
-  - [ ] close `HopMap Viewer.exe` and the test server on :8787 first
+- [x] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
+  - [x] close `HopMap Viewer.exe` and the test server on :8787 first
   - [x] restart Claude Code from the new folder
   - [x] copy the agent memory (stored under the old path name) to the new project key
   - [x] fix the two desktop shortcuts (`FindMe Viewer.exe.lnk` already points to a missing exe)
-- [ ] **(user)** Rename the GitHub repo `vipemee/findme-viewer` → `vipemee/hopmap-viewer`
+- [x] **(user)** Rename the GitHub repo `vipemee/findme-viewer` → `vipemee/hopmap-viewer`
   (`package.json` `publish.repo` already says `hopmap-viewer`; GitHub redirects the old URL)
 - [x] Rename `findme-viewer.bat` → `hopmap-viewer.bat` (gitignored) and update AGENTS.md
 - [ ] **(user)** Pair once with the new HopMap phone app (the old `FindMe/` copy and the old
