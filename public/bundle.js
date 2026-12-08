@@ -431,7 +431,9 @@
   }
   function snapshotText(env, file) {
     const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
-    return `trace as of ${at}`;
+    const t = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
+    const ageH = (Date.now() - t) / 36e5;
+    return `trace as of ${at}` + (ageH > 6 ? ` \u26A0 ${Math.round(ageH)} h old: the phone has not re-sealed recently` : "");
   }
   async function showStore(storePath) {
     if (!scanData)
@@ -444,17 +446,25 @@
       setStatus("This desktop is not paired yet: pair it with your phone (\u{1F517}) to read the trace.", "err");
       return;
     }
+    const mine = paired.sealedPath && dirOf(paired.sealedPath) === storePath;
+    if (!file && mine) {
+      setStatus('This phone unpaired this desktop (its keystore.sealed.viewer is gone). Use Advanced > "Forget saved account", then pair again (\u{1F517}).', "err");
+      return;
+    }
     if (!file) {
       setStatus(`No trace sealed for this desktop in ${storePath}. On that phone: HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D.`, "err");
       return;
     }
     let entry;
+    setMapBusy(true);
     try {
       entry = await openSealed(file);
     } catch (e) {
-      const other = paired.sealedPath && dirOf(paired.sealedPath) !== storePath;
-      setStatus(other ? `${storePath} is another device, not paired with this desktop.` : `Cannot open the trace of ${storePath}: ${e.message}`, "err");
+      const netErr = /HTTP/.test(e.message);
+      setStatus(!mine ? `${storePath} is another device, not paired with this desktop.` : netErr ? `Cannot read the trace of ${storePath}: ${e.message}. Retrying at the next refresh.` : `The saved key no longer opens this phone's trace (it was probably paired with another desktop). Use Advanced > "Forget saved account", then pair again (\u{1F517}). Not retrying until the file changes.`, "err");
       return;
+    } finally {
+      setMapBusy(false);
     }
     if (activeStore !== storePath || appMode !== "murena")
       return;
@@ -466,6 +476,16 @@
     setDevTitle("\u{1F534} " + deviceTitle(storePath));
     setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
   }
+  function setMapBusy(on) {
+    const el = $("mapBusy");
+    if (el)
+      el.hidden = !on;
+  }
+  $("fitBtn").onclick = () => {
+    const pts = viewMode === "raw" && rawPtsArr.length ? rawPtsArr : filteredPtsArr;
+    if (pts.length)
+      map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])).pad(0.2));
+  };
   function findNode(node, p) {
     if (node.path === p)
       return node;

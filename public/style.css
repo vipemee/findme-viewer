@@ -233,3 +233,15 @@ body.right-collapsed .edge-tab.right { display: block; }
 tr.cat-vehicle td:first-child { color: #2563eb; font-weight: 600; }
 tr.cat-walking td:first-child { color: #16a34a; font-weight: 600; }
 tr.cat-stopped td:first-child { color: #d97706; font-weight: 600; }
+
+#fitBtn {
+  position: absolute; top: 60px; right: 12px; z-index: 1000;
+  width: 40px; height: 40px; border-radius: 8px; border: 0; cursor: pointer;
+  background: #fff; font-size: 20px; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+}
+.map-busy {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000;
+  background: rgba(255,255,255,.95); padding: 6px 14px; border-radius: 8px;
+  font-size: 13px; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+}
+.map-busy[hidden] { display: none; }

@@ -1,0 +1,108 @@
+# WORKPLAN: HopMap Viewer, residual actions
+
+Status at 2026-12-08, after commits `12d289d` and `47aa047` (pairing v2, HopMap rename, W0-W3).
+Sources: `FINDME_WORKPLAN.md` part B (HopMap repo), `docs/PAIRING-V2.md`, `docs/RENAME-HANDOFF.md`,
+and the shared TODO file (`C:\share-murena\Notes\perso\informatique\FindMe TODO.md`, section
+"# Electron WebApp"). Tick items here AND in the shared TODO when done.
+
+Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the owner, not the agent.
+
+## 1. Finish the rename and the hand-over (blocking for daily use)
+
+- [~] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
+  - [ ] close `HopMap Viewer.exe` and the test server on :8787 first
+  - [x] restart Claude Code from the new folder
+  - [x] copy the agent memory (stored under the old path name) to the new project key
+  - [x] fix the two desktop shortcuts (`FindMe Viewer.exe.lnk` already points to a missing exe)
+- [ ] **(user)** Rename the GitHub repo `vipemee/findme-viewer` → `vipemee/hopmap-viewer`
+  (`package.json` `publish.repo` already says `hopmap-viewer`; GitHub redirects the old URL)
+- [x] Rename `findme-viewer.bat` → `hopmap-viewer.bat` (gitignored) and update AGENTS.md
+- [ ] **(user)** Pair once with the new HopMap phone app (the old `FindMe/` copy and the old
+  saved key are not readable; userData moved to the "HopMap Viewer" folder)
+- [ ] **(user)** Uninstall the old `org.findme.app` after exporting a backup (App section)
+
+## 2. Pairing v2: edge cases not covered yet
+
+- [x] Phone **unpairs** (deletes `keystore.sealed.viewer`): detect it on refresh, say
+  "this phone unpaired this desktop", offer to forget the saved key (today: generic "no trace sealed")
+- [x] Key no longer opens the file (phone re-paired with another desktop): same message, clear
+  the saved pairing instead of retrying every 30 s
+- [ ] **Several phones** on one account: the viewer keeps one pairing (`{passphrase, sealedPath}`);
+  decide: one key per device (map `sealedPath → passphrase`) and a device picker
+- [x] Linux `safeStorage`: when the backend is `basic_text` (no keyring) the key would be stored
+  weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
+- [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
+  because the PC clock is off (the phone says "expired")
+- [~] e2e tests for the unhappy paths (done: key no longer opens, viewer copy deleted; open: "Codes differ", QR expiry, tampered response, wrong
+  account, Cancel then re-open (only the happy path is automated today)
+- [ ] Re-check against the phone's real build (all tests so far use the §13 vectors and a simulated
+  phone): first real pairing = acceptance test, record the result here
+
+## 3. Security hardening
+
+- [ ] Per-launch random API token (header + page injection) on top of the Host/Origin/client-header
+  checks (work plan W0-4; judged redundant for now)
+- [~] PBKDF2 Web Worker: NOT needed as described: WebCrypto deriveKey already runs off the main thread in Chromium. If a freeze remains it is JSON.parse + drawTraceSets: profile that instead (W1)
+- [ ] Wipe `paired.passphrase` string handling: JS strings can't be zeroed, keep the lifetime short
+  (document the limit in a threat-model note)
+- [ ] Threat-model note in `docs/` (what the server, another local user, a malicious page can see)
+- [ ] `npm audit`: review the remaining advisories after the dependency upgrades below
+
+## 4. Dependencies and build
+
+- [ ] Upgrade **Electron 33** (end of life) to a supported major
+  - [ ] then use native WebCrypto X25519 (Chromium 133+) and delete `src/x25519.mjs`
+    (keep the §13 test: it validates either implementation)
+  - [ ] re-run `npm run test:e2e` (it depends on `safeStorage` and the IPC guard)
+- [ ] Bump `esbuild` (0.17 has an advisory) and `electron-builder`
+- [~] Full `npm run dist` fails here (winCodeSign needs symlink privilege): enable Windows
+  developer mode or build in CI; until then the manual `release/win-unpacked` refresh in AGENTS.md
+- [ ] Linux targets (AppImage, deb): never built since the rename; build and smoke-test on Linux
+  (path handling, `safeStorage` backend, `Esc`/focus behaviour)
+- [ ] CI: build the bundle, run `test:unit`, `test:e2e`, and fail if `public/bundle.js` differs
+  from the source (or stop committing it) (W2)
+- [ ] Release assets: names and update channel for `hopmap-viewer` (first GitHub Release)
+- [x] `.gitattributes` (`* text=auto eol=lf`) to stop the LF/CRLF warnings on every commit
+- [ ] Node: system Node is v15; document one supported way to run tests (currently Electron's Node via
+  `ELECTRON_RUN_AS_NODE=1`)
+
+## 5. Features and UX
+
+- [x] Map loading indicator (tiles + decryption) (W3)
+- [~] Timeline controls: fit-to-trace button done, date-range filter open (W3)
+- [ ] Per-motion-mode segment colours, once the app's A3 motion types exist (W3)
+- [x] Show how stale the copy is more visibly (e.g. orange badge when `exportedAt` is older than
+  2× the phone's re-seal interval)
+- [ ] Phase analysis: phase-to-phase median accuracy vs category correlation (open TODO item)
+- [ ] Groups: today only the paired phone's own trace is shown; viewer support for
+  `HopMap/<groupId>/` (members, colours, icons) depends on the app's A4-1 and A0-5
+- [ ] Accessibility pass: contrast audit of the whole UI, not only disabled buttons; keyboard
+  access to the tree and the map controls; screen-reader test of the pairing modal
+- [ ] Message language: UI is English only; decide on `fr` when the app ships `values-fr` (A4-9)
+
+## 6. Cross-repo dependencies (owned by the Android app agent)
+
+- [ ] A0-9 `hist/` format change (per-hour batches): needs a viewer reader if the viewer ever reads
+  `hist/` itself (it does not today, it uses the sealed copy)
+- [ ] A1-11 Nextcloud versions/trash keep old copies of `keystore.sealed.viewer`: the viewer
+  doc should say so (an old copy stays decryptable with its old key)
+- [ ] App-side motion validation (`MovementStateMachine`), counterpart of the viewer's
+  `motionVerdict()`
+- [ ] Ticking the A1-1 line in the App section: the viewer side is done (this repo, `47aa047`)
+
+## 7. Documentation
+
+- [ ] README screenshots of the new pairing steps
+- [ ] `docs/` ADR: why the viewer receives a sealed copy instead of joining the MLS group
+- [ ] Explain in the README that the app is server-free and relies on the user's Murena
+  workspace (open "later" item shared with the app)
+- [ ] Keep AGENTS.md in sync after each item above (it is gitignored: it is local guidance only)
+
+## Done (reference)
+
+- [x] Pairing v2 viewer side, §13 vectors, RFC 7748, e2e in Electron (`47aa047`)
+- [x] HopMap rename in code, docs, app id, product name, launcher target (`47aa047`)
+- [x] W0-1 Close button, W0-2 spinner forever, W0-3 relaunch, W0-4 security (`12d289d`, `47aa047`)
+- [x] W1 robustness (proxy 404 pass-through, path encoding, parallel PROPFIND), W2 cleanup, W3 UX
+- [x] Stale `release/win-unpacked/resources/app.asar` removed (it shadowed every refresh since Dec 6)
+- [x] FindMe `docs/` checklists ticked (uncommitted in that repo)

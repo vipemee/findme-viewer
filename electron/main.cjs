@@ -66,11 +66,22 @@ function openExternalSafe(url) {
  * userData/account.sealed. If the OS provides no secret service (isEncryptionAvailable
  * false, e.g. headless Linux), the app falls back to memory-only. */
 
+/* On Linux without a keyring Electron falls back to a hard-coded password ("basic_text"):
+ * that is no protection, so treat it as "no keychain" (memory-only). */
+function keychainOk() {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+    const b = safeStorage.getSelectedStorageBackend();
+    if (b === 'basic_text' || b === 'unknown') return false;
+  }
+  return true;
+}
+
 function secretFile() { return path.join(app.getPath('userData'), 'account.sealed'); }
 
 handle('hopmap-secret-get', () => {
   try {
-    if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
+    if (!keychainOk()) return { available: false, value: null };
     const f = secretFile();
     if (!fs.existsSync(f)) return { available: true, value: null };
     return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
@@ -80,7 +91,7 @@ handle('hopmap-secret-get', () => {
 });
 
 handle('hopmap-secret-set', (_e, value) => {
-  if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
+  if (!keychainOk() || typeof value !== 'string' || !value) return false;
   fs.writeFileSync(secretFile(), safeStorage.encryptString(value));
   return true;
 });
@@ -97,7 +108,7 @@ function webdavFile() { return path.join(app.getPath('userData'), 'webdav.sealed
 
 handle('hopmap-webdav-get', () => {
   try {
-    if (!safeStorage.isEncryptionAvailable()) return { available: false, value: null };
+    if (!keychainOk()) return { available: false, value: null };
     const f = webdavFile();
     if (!fs.existsSync(f)) return { available: true, value: null };
     return { available: true, value: safeStorage.decryptString(fs.readFileSync(f)) };
@@ -107,7 +118,7 @@ handle('hopmap-webdav-get', () => {
 });
 
 handle('hopmap-webdav-set', (_e, value) => {
-  if (!safeStorage.isEncryptionAvailable() || typeof value !== 'string' || !value) return false;
+  if (!keychainOk() || typeof value !== 'string' || !value) return false;
   fs.writeFileSync(webdavFile(), safeStorage.encryptString(value));
   return true;
 });

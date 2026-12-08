@@ -77,7 +77,9 @@
     </div>
     <div id="mapWrap">
     <div id="map">
-    <button id="followBtn" class="on" title="Back to auto-centering on the latest position" aria-label="Follow the latest position">🎯</button>
+    <button id="fitBtn" title="Fit the map to the whole trace" aria-label="Fit the map to the whole trace">⤢</button>
+    <div id="mapBusy" class="map-busy" role="status" aria-live="polite" hidden>Loading trace…</div>
+    <button id="followBtn"class="on" title="Back to auto-centering on the latest position" aria-label="Follow the latest position">🎯</button>
     <div id="replayBar" hidden>
       <button id="playBtn" title="Play / pause" aria-label="Play or pause the replay">▶</button>
       <input type="range" id="seek" aria-label="Replay position" min="0" max="0" value="0" step="1">

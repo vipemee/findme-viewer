@@ -220,6 +220,18 @@ async function run() {
   await waitFor(`/Trace 5 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 're-sealed trace');
   ok('re-sealed trace picked up on refresh');
 
+  // Phone re-paired with another desktop: the copy is sealed with a different key.
+  putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(3), 'another-desktop-key'));
+  await js(`document.getElementById('refreshBtn').click()`);
+  await waitFor(`/no longer opens/.test(document.getElementById('davStatus').textContent)`, 'wrong-key message');
+  ok('unhappy path: key no longer opens the file → clear message');
+
+  // Phone unpaired this desktop: the viewer copy is deleted.
+  files.delete('HopMap/solo/mydevice/keystore.sealed.viewer');
+  await js(`document.getElementById('refreshBtn').click()`);
+  await waitFor(`/unpaired this desktop/.test(document.getElementById('davStatus').textContent)`, 'unpaired message');
+  ok('unhappy path: viewer copy deleted → "this phone unpaired this desktop"');
+
   // Forget saved account → keychain files removed, warning back.
   await js(`document.getElementById('forgetSecretBtn').click()`);
   await waitFor(`!document.getElementById('pairHint').hidden`, 'forgotten');
