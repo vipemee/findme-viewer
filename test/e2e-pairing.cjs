@@ -359,6 +359,29 @@ async function run() {
   await waitFor(`document.getElementById('pairModal').hidden`, 'cancelled again');
   ok('unhappy path: Cancel then re-open gives a fresh QR session');
 
+  // Wrong app password: refused with a clear message, no QR, nothing connected.
+  await js(`document.getElementById('pairBtn').click()`);
+  await waitFor(`!!document.getElementById('davEmail')`, 'connect step');
+  await js(`(() => {
+    document.getElementById('davEmail').value = ${JSON.stringify(LOGIN)};
+    document.getElementById('davPassword').value = 'not-the-app-password';
+    document.getElementById('davServer').value = ${JSON.stringify(davUrl)};
+    document.getElementById('pairConnectBtn').click();
+  })()`);
+  await waitFor(`/refused the e-mail/.test(document.getElementById('pairModalBody').textContent)`, 'wrong password message');
+  if (await js(`!!document.querySelector('#pairQr img')`)) throw new Error('a QR code was shown after a refused login');
+  await js(`document.getElementById('pairModalCancel').click()`);
+  await waitFor(`document.getElementById('pairModal').hidden`, 'cancelled after wrong password');
+  ok('unhappy path: wrong app password refused with a clear message, no QR');
+
+  // QR expiry: the page's clock jumps 11 minutes ahead; the viewer stops with the "expired" help text.
+  await beginPairing();
+  await js(`(() => { const real = window.__realNow; Date.now = () => real() + 11 * 60 * 1000; })()`);
+  await waitFor(`/expired/.test(document.getElementById('pairModalBody').textContent)`, 'QR expiry message');
+  await js(`void (Date.now = window.__realNow)`);
+  await closeModal();
+  ok('unhappy path: expired QR stops the pairing with help text');
+
   dav.close();
 }
 

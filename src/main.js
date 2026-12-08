@@ -2012,12 +2012,12 @@ function friendlyDavError(status, err) {
 function showFolders() { const f = $('foldersSection'); if (f) f.hidden = false; }
 function hideFolders() { const f = $('foldersSection'); if (f) f.hidden = true; }
 
-/** "Not paired" warning: without pairing, this desktop cannot locate a lost phone. */
 function updateDeviceButtons() {
   const b = $('forgetDeviceBtn');
   if (b) b.hidden = !(activeStore && pairingFor(activeStore));
 }
 
+/** "Not paired" warning: without pairing, this desktop cannot locate a lost phone. */
 function updatePairHint() {
   const h = $('pairHint');
   if (h) h.hidden = !!paired;

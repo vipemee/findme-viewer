@@ -34,8 +34,10 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
 - [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
   because the PC clock is off (the phone says "expired")
-- [~] e2e tests for the unhappy paths (done: key no longer opens, viewer copy deleted, tampered response,
-  "Codes differ", Cancel then re-open; open: QR expiry (needs a clock the page can fast-forward), wrong account)
+- [x] e2e tests for the unhappy paths: key no longer opens, viewer copy deleted, tampered response,
+  "Codes differ", Cancel then re-open, wrong app password (clear message, no QR), expired QR (page clock
+  jumped 11 min). "Phone on another account" is not testable viewer-side: the response never appears, which
+  looks like an expiry, and the expiry text already says to check the account.
 - [x] `safeStorage` moved to the async API (sync one is deprecated in Electron 45; old files stay readable)
 - [x] Re-check against the phone's real build (2026-12-08: first real pairing with the HopMap app OK, checked by the user) (all tests so far use the §13 vectors and a simulated
   phone): first real pairing = acceptance test, record the result here
