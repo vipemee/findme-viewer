@@ -50,6 +50,14 @@ The web version keeps everything in memory: reloading the page means pairing aga
 5. The desktop app keeps the key and the Murena login in the OS keychain (Electron `safeStorage`),
    so the trace opens again at the next launch. **⚙ Advanced → Forget saved account** removes both.
 
+<p>
+<img src="docs/screenshots/pairing-1-qr.png" alt="Step 3: scan the QR code with the phone" width="32%">
+<img src="docs/screenshots/pairing-2-codes.png" alt="Step 4: compare the 6-digit codes" width="32%">
+<img src="docs/screenshots/pairing-3-done.png" alt="Paired" width="32%">
+</p>
+
+*The pairing steps: QR code, code comparison, done (demo session; the QR code shown is a throwaway test one).*
+
 The phone re-seals the desktop copy periodically (HopMap setting “viewer re-seal interval”), so the
 viewer shows the trace **as of** that time, not live positions.
 

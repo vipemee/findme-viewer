@@ -111,6 +111,16 @@ function trace(n) {
 
 /* ---------- helpers ---------- */
 
+/** E2E_SHOT_DIR=<folder>: also saves a PNG of the pairing modal at the main steps (README screenshots). */
+async function modalShot(name) {
+  const dir = process.env.E2E_SHOT_DIR;
+  if (!dir) return;
+  await new Promise((r) => setTimeout(r, 400));
+  const r = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.modal-card').getBoundingClientRect(); return { x: Math.floor(b.x) - 12, y: Math.floor(b.y) - 12, width: Math.ceil(b.width) + 24, height: Math.ceil(b.height) + 24 }; })()`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name + '.png'), (await win.webContents.capturePage(r)).toPNG());
+}
+
 let win;
 const js = (code) => win.webContents.executeJavaScript(code, true);
 async function waitFor(code, what, ms = 60000) {
@@ -214,6 +224,7 @@ async function run() {
   // 1-3/ connect, QR
   const sess = await beginPairing();
   ok('QR shown (session ' + sess.idHex.slice(0, 8) + '…)');
+  await modalShot('pairing-1-qr');
   const bad1 = await js(AUDIT);
   if (bad1.length) throw new Error('contrast (pairing modal, QR step):\n  ' + bad1.join('\n  '));
   ok('contrast audit: pairing modal (QR step) passes WCAG AA');
@@ -225,6 +236,7 @@ async function run() {
   const shown = await waitFor(`(document.getElementById('pairSas') || {}).textContent`, 'SAS');
   if (shown !== sas) throw new Error(`SAS mismatch: viewer ${shown}, phone ${sas}`);
   ok('viewer shows the same SAS as the phone (' + sas + ')');
+  await modalShot('pairing-2-codes');
   await waitFor(`true`, 'tick', 1000);
   for (let i = 0; i < 50 && files.has(respRel); i++) await new Promise((r) => setTimeout(r, 100));
   if (files.has(respRel)) throw new Error('response file not deleted by the viewer');
@@ -236,6 +248,7 @@ async function run() {
   await waitFor(`/Paired/.test(document.getElementById('pairModalBody').textContent)`, 'paired step', 90000);
   await waitFor(`/Trace 2 pt\\(s\\) \\/ raw 3 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 'trace displayed');
   ok('paired, the other device\'s stale copy skipped, trace displayed');
+  await modalShot('pairing-3-done');
   if (!fs.existsSync(path.join(tmp, 'account.sealed'))) throw new Error('pairing key not stored in the OS keychain');
   ok('pairing key stored with safeStorage');
   await js(`document.getElementById('pairModalClose').click()`);
