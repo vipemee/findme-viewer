@@ -32,8 +32,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   "Forget this phone" (Advanced), an unpaired phone no longer leaves the previous trace on screen. e2e covers it.
 - [x] Linux `safeStorage`: when the backend is `basic_text` (no keyring) the key would be stored
   weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
-- [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
-  because the PC clock is off (the phone says "expired")
+- [x] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
+  because the PC clock is off (2026-12-09: the proxy forwards the WebDAV `Date` header as `X-Dav-Date`; on QR expiry the viewer says the PC clock is N min ahead/behind when it differs by >= 1 min; e2e covers it, `0265711`)
 - [x] e2e tests for the unhappy paths: key no longer opens, viewer copy deleted, tampered response,
   "Codes differ", Cancel then re-open, wrong app password (clear message, no QR), expired QR (page clock
   jumped 11 min). "Phone on another account" is not testable viewer-side: the response never appears, which
@@ -98,8 +98,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 - [ ] A0-9 `hist/` format change (per-hour batches): needs a viewer reader if the viewer ever reads
   `hist/` itself (it does not today, it uses the sealed copy)
-- [ ] A1-11 Nextcloud versions/trash keep old copies of `keystore.sealed.viewer`: the viewer
-  doc should say so (an old copy stays decryptable with its old key)
+- [x] A1-11 Nextcloud versions/trash keep old copies of `keystore.sealed.viewer`: the viewer
+  doc should say so (an old copy stays decryptable with its old key): already in `docs/THREAT-MODEL.md` "Old copies"
 - [ ] App-side motion validation (`MovementStateMachine`), counterpart of the viewer's
   `motionVerdict()`
 - [ ] Ticking the A1-1 line in the App section: the viewer side is done (this repo, `47aa047`)
@@ -143,13 +143,13 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 Source: `FindMe TODO.md` (imported items were removed from it; backup in `C:\data\vincent\github\FindMe-TODO.backup-2026-12-09.md`). Items marked `[~]` carry their progress notes; some overlap items of the sections above (same A*/W* ids): merge when working on them.
 
-- [ ] Analyse the phase to phase median accuracy to see if there is a correlation between category or phase and accuracy
-- [ ] W1 PBKDF2 (600k) in a Web Worker — still on the UI thread (~1 s freeze per open; opens are now cached by mtime)
-- [ ] W1 upgrade Electron 33 (EOL) to a supported major (then WebCrypto X25519 is native and src/x25519.mjs can go), bump esbuild 0.17 and electron-builder
-- [ ] W2 public/bundle.js is committed build output: add a CI check (or build in CI)
-- [~] W3 remaining: map loading indicator + fit-to-trace DONE (2026-12-08); date-range filter, per-mode segment colours (after A3) still open
+- [ ] Analyse the phase to phase median accuracy to see if there is a correlation between category or phase and accuracy (same as section 5; needs real data and a design decision)
+- [~] W1 PBKDF2 (600k) in a Web Worker: see section 3 (WebCrypto already runs it off the main thread; owner to confirm, decision 1). Original note: still on the UI thread (~1 s freeze per open; opens are now cached by mtime)
+- [x] W1 upgrade Electron 33 (EOL) to a supported major (done: 45.6.1, esbuild and electron-builder bumped; see section 4). Native X25519 stays deferred
+- [x] W2 public/bundle.js is committed build output: CI check exists (`git diff --exit-code -- public/bundle.js` in .github/workflows/ci.yml, job `unit`)
+- [x] W3: map loading indicator, fit-to-trace, date-range filter and per-mode segment colours all done (section 5)
 - [~] viewer open (see WORKPLAN.md in the repo): Linux build/smoke test, .deb maintainer e-mail, native X25519, raw/phases for non-selected phones, group traces (needs A4-1 / A0-5)
-- [ ] show `last_fix_ts` ("position measured <time>") in the viewer, like the phone map does (from the A2-6 note)
+- [x] show `last_fix_ts` ("position measured <time>") in the viewer, like the phone map does (`e776c42`)
 
 ## CI fixes (2026-12-09)
 
