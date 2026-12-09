@@ -10,8 +10,8 @@
     "electron": "npm run build && electron .",
     "dist": "npm run build && electron-builder",
     "dist:publish": "npm run build && electron-builder --publish always",
-    "test": "node test/seal-format.test.js && node test/pairing-v2.test.mjs && node test/last-fix.test.mjs && node test/phase-accuracy.test.mjs && node test/i18n.test.mjs && node test/http.test.js",
-    "test:unit": "node test/seal-format.test.js && node test/pairing-v2.test.mjs && node test/last-fix.test.mjs && node test/phase-accuracy.test.mjs && node test/i18n.test.mjs",
+    "test": "node test/seal-format.test.js && node test/pairing-v2.test.mjs && node test/last-fix.test.mjs && node test/phase-accuracy.test.mjs && node test/i18n.test.mjs && node test/unpair.test.mjs && node test/http.test.js",
+    "test:unit": "node test/seal-format.test.js && node test/pairing-v2.test.mjs && node test/last-fix.test.mjs && node test/phase-accuracy.test.mjs && node test/i18n.test.mjs && node test/unpair.test.mjs",
     "test:e2e": "npm run build && electron test/e2e-pairing.cjs"
   },
   "keywords": [],

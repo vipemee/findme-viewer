@@ -10,6 +10,7 @@ import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
 import { accuracyByCategory } from './phase-accuracy.mjs';
 import { t, setLocale, pickLocale } from './i18n/index.mjs';
+import { isCertainlyUnpaired } from './unpair.mjs';
 
 setLocale(pickLocale(typeof navigator !== 'undefined' ? navigator.languages : []));
 
@@ -248,7 +249,14 @@ async function showStore(storePath) {
     return;
   }
   if (!file) {
-    setStatus('This phone unpaired this desktop (its keystore.sealed.viewer is gone). Use Advanced > "Forget this phone", then pair again (🔗).', 'err');
+    // The phone deletes keystore.sealed.viewer when it unpairs. Forget it here only if that is certain
+    // (folder listed, file not listed, and a direct request answers 404); otherwise say so and retry later.
+    const certain = await isCertainlyUnpaired({
+      storeListed: true, sealedListed: false,
+      probe: async () => (await apiFetch('/api/webdav/file?path=' + encodeURIComponent(storePath + '/' + SEALED_NAME))).status,
+    });
+    if (certain) { await forgetPhone(storePath, t('unpair.autoForgotten')); return; }
+    setStatus(t('unpair.unconfirmed'), 'err');
     return;
   }
   let entry;
@@ -2469,10 +2477,9 @@ async function boot() {
   if (!connected) await refreshScan();
 }
 
-/* Forget this phone: drops its key only (other paired phones stay). */
-$('forgetDeviceBtn').onclick = async () => {
-  if (!activeStore) return;
-  const dir = activeStore;
+/* Forget a phone: drops its key, cached keystore and trace only (other paired phones stay). Used by
+ * Advanced > "Forget this phone" and automatically when the phone unpaired this desktop. */
+async function forgetPhone(dir, doneMessage) {
   pairings = pairings.filter((x) => dirOf(x.sealedPath) !== dir);
   removeOverlay(dir); hiddenDevices.delete(dir); deviceInfo.delete(dir);
   if (paired && dirOf(paired.sealedPath) === dir) paired = pairings[pairings.length - 1] || null;
@@ -2482,8 +2489,10 @@ $('forgetDeviceBtn').onclick = async () => {
   activeStore = paired ? dirOf(paired.sealedPath) : null;
   updatePairHint(); updateForgetBtn();
   await refreshScan();
-  setStatus('Key of this phone removed from this computer.', 'ok');
-};
+  setStatus(doneMessage, 'ok');
+}
+
+$('forgetDeviceBtn').onclick = () => { if (activeStore) return forgetPhone(activeStore, 'Key of this phone removed from this computer.'); };
 
 /* Forget saved account: removes the pairing key and the Murena login from the OS keychain, logs
  * out and clears the map. */

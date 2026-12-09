@@ -367,12 +367,14 @@ async function run() {
   // Phone unpaired this desktop: the viewer copy is deleted.
   files.delete('HopMap/solo/mydevice/keystore.sealed.viewer');
   await js(`document.getElementById('refreshBtn').click()`);
-  await waitFor(`/unpaired this desktop/.test(document.getElementById('davStatus').textContent)`, 'unpaired message');
-  ok('unhappy path: viewer copy deleted → "this phone unpaired this desktop"');
+  await waitFor(`/its data was removed/.test(document.getElementById('davStatus').textContent)`, 'unpaired message');
+  await waitFor(`!document.getElementById('pairHint').hidden`, 'pairing offered again');
+  if (fs.existsSync(path.join(tmp, 'account.sealed'))) throw new Error('key left after the phone unpaired');
+  ok('unhappy path: viewer copy deleted → viewer forgets that phone by itself and offers pairing');
 
   // Forget saved account → keychain files removed, warning back.
   await js(`document.getElementById('forgetSecretBtn').click()`);
-  await waitFor(`!document.getElementById('pairHint').hidden`, 'forgotten');
+  await waitFor(`/Saved account forgotten/.test(document.getElementById('davStatus').textContent)`, 'forgotten');
   if (fs.existsSync(path.join(tmp, 'account.sealed')) || fs.existsSync(path.join(tmp, 'webdav.sealed'))) throw new Error('keychain files left after Forget');
   ok('"Forget saved account" removes the key and the login');
   // ---- unhappy paths (pairing modal) ----

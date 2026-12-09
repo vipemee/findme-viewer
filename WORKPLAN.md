@@ -23,6 +23,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 ## 2. Pairing v2: edge cases not covered yet
 
+- [x] **Auto-forget when the phone unpaired** (owner feedback, branch `feat/auto-forget-unpaired`): when the sealed keystore is gone for certain (folder listed, file not listed, direct GET answers exactly 404; never on network error / 5xx / transient 404), the viewer forgets that phone by itself through the same code path as Advanced > "Forget this phone" (key, keychain pairing, cached keystore and trace; other phones untouched), shows a neutral notice and offers pairing. `src/unpair.mjs`, `test/unpair.test.mjs`, e2e updated
 - [x] Phone **unpairs** (deletes `keystore.sealed.viewer`): detect it on refresh, say
   "this phone unpaired this desktop", offer to forget the saved key (today: generic "no trace sealed")
 - [x] Key no longer opens the file (phone re-paired with another desktop): same message, clear

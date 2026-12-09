@@ -223,6 +223,8 @@
     "pair.err.unreadable": "Pairing failed: unreadable answer from the phone. Try again.",
     "pair.err.sealTimeout": "The phone did not publish the trace for this desktop within {minutes} minutes. On the phone, tap \u201CMatches\u201D when both codes are equal, and check that it is online. Then try again.",
     "pair.err.clockAhead": "This computer's clock is about {minutes} min ahead of the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.",
+    "unpair.autoForgotten": "This phone unpaired this desktop; its data was removed. Pair again with the link button (\u{1F517}).",
+    "unpair.unconfirmed": "The viewer copy of this phone could not be found on the server. If the phone unpaired this desktop, it will be removed here at the next refresh; otherwise check the connection.",
     "pair.err.clockBehind": "This computer's clock is about {minutes} min behind the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.",
     "pair.countdown": "This code expires in {time}"
   };
@@ -244,6 +246,16 @@
   function t(key, params) {
     const msg = (catalogues[current] && catalogues[current][key]) ?? en_default[key] ?? key;
     return String(msg).replace(/\{(\w+)\}/g, (m, name) => params && name in params ? String(params[name]) : m);
+  }
+
+  // src/unpair.mjs
+  async function isCertainlyUnpaired({ storeListed, sealedListed, probe }) {
+    if (!storeListed || sealedListed) return false;
+    try {
+      return await probe() === 404;
+    } catch (e) {
+      return false;
+    }
   }
 
   // src/main.js
@@ -451,7 +463,16 @@
       return;
     }
     if (!file) {
-      setStatus('This phone unpaired this desktop (its keystore.sealed.viewer is gone). Use Advanced > "Forget this phone", then pair again (\u{1F517}).', "err");
+      const certain = await isCertainlyUnpaired({
+        storeListed: true,
+        sealedListed: false,
+        probe: async () => (await apiFetch("/api/webdav/file?path=" + encodeURIComponent(storePath + "/" + SEALED_NAME))).status
+      });
+      if (certain) {
+        await forgetPhone(storePath, t("unpair.autoForgotten"));
+        return;
+      }
+      setStatus(t("unpair.unconfirmed"), "err");
       return;
     }
     let entry;
@@ -2508,9 +2529,7 @@ ${rBlocks.join(",\n")}
     updateForgetBtn();
     if (!connected) await refreshScan();
   }
-  $("forgetDeviceBtn").onclick = async () => {
-    if (!activeStore) return;
-    const dir = activeStore;
+  async function forgetPhone(dir, doneMessage) {
     pairings = pairings.filter((x) => dirOf(x.sealedPath) !== dir);
     removeOverlay(dir);
     hiddenDevices.delete(dir);
@@ -2529,7 +2548,10 @@ ${rBlocks.join(",\n")}
     updatePairHint();
     updateForgetBtn();
     await refreshScan();
-    setStatus("Key of this phone removed from this computer.", "ok");
+    setStatus(doneMessage, "ok");
+  }
+  $("forgetDeviceBtn").onclick = () => {
+    if (activeStore) return forgetPhone(activeStore, "Key of this phone removed from this computer.");
   };
   $("forgetSecretBtn").onclick = async () => {
     stopPairing();
