@@ -8,6 +8,7 @@
 import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
+import { accuracyByCategory } from './phase-accuracy.mjs';
 
 const $ = (id) => document.getElementById(id);
 const map = L.map('map').setView([48.8566, 2.3522], 5);
@@ -1543,12 +1544,14 @@ function analyzePhases() {
     </div>`;
   }).join('');
 
+  const accByCat = accuracyByCategory(phases.map((ph) => ({ cat: ph.cat, accs: ph.rows.map((r) => r.acc) })));
   const catRows = ['vehicle', 'walking', 'stopped', 'unknown'].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
     const s = catStats[cat] || { acc: [], speed: [], si: [] };
     const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
     const meta = PHASE_CAT[cat];
     return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td>` +
       `<td>${mA ? mA.median.toFixed(1) + ' m' : '—'}</td>` +
+      `<td>${accByCat[cat] ? accByCat[cat].pooled.toFixed(1) + ' m (phases ' + accByCat[cat].min.toFixed(1) + '–' + accByCat[cat].max.toFixed(1) + ' m)' : '—'}</td>` +
       `<td>${mS ? (mS.median * 3.6).toFixed(1) + ' km/h' : '—'}</td>` +
       `<td>${mI ? mI.median.toFixed(0) + ' s' : '—'}</td></tr>`;
   }).join('');
@@ -1561,7 +1564,7 @@ function analyzePhases() {
     <h2>🧭 Phase analysis — ${traceLabel}</h2>
     <p class="hint">${pts.length} point(s) of the ${viewMode} trace → ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
-      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy (of phases)</th><th>median accuracy (all points; phase range)</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
