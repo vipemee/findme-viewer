@@ -53,86 +53,6 @@
     throw new Error("Unknown sealed content (no trace)");
   }
 
-  // src/x25519.mjs
-  var P = (1n << 255n) - 19n;
-  var A24 = 121665n;
-  function leToInt(b) {
-    let v = 0n;
-    for (let i = 31; i >= 0; i--) v = v << 8n | BigInt(b[i]);
-    return v;
-  }
-  function intToLe(v) {
-    const out = new Uint8Array(32);
-    for (let i = 0; i < 32; i++) {
-      out[i] = Number(v & 255n);
-      v >>= 8n;
-    }
-    return out;
-  }
-  function modPow(base, exp, m) {
-    let result = 1n, b = base % m, e = exp;
-    while (e > 0n) {
-      if (e & 1n) result = result * b % m;
-      b = b * b % m;
-      e >>= 1n;
-    }
-    return result;
-  }
-  function cswap(swap, a, b) {
-    const mask = 0n - swap;
-    const t2 = (a ^ b) & mask;
-    return [a ^ t2, b ^ t2];
-  }
-  function ladder(kBytes, uBytes) {
-    if (kBytes.length !== 32 || uBytes.length !== 32) throw new Error("X25519: keys must be 32 bytes");
-    const k = new Uint8Array(kBytes);
-    k[0] &= 248;
-    k[31] &= 127;
-    k[31] |= 64;
-    const kInt = leToInt(k);
-    const u = new Uint8Array(uBytes);
-    u[31] &= 127;
-    const x1 = leToInt(u) % P;
-    let x2 = 1n, z2 = 0n, x3 = x1, z3 = 1n, swap = 0n;
-    for (let t2 = 254; t2 >= 0; t2--) {
-      const kt = kInt >> BigInt(t2) & 1n;
-      const ns = swap ^ kt;
-      [x2, x3] = cswap(ns, x2, x3);
-      [z2, z3] = cswap(ns, z2, z3);
-      swap = kt;
-      const A = (x2 + z2) % P;
-      const AA = A * A % P;
-      const B = (x2 - z2 + P) % P;
-      const BB = B * B % P;
-      const E = (AA - BB + P) % P;
-      const C = (x3 + z3) % P;
-      const D = (x3 - z3 + P) % P;
-      const DA = D * A % P;
-      const CB = C * B % P;
-      x3 = (DA + CB) * (DA + CB) % P;
-      const diff = (DA - CB + P) % P;
-      z3 = x1 * (diff * diff % P) % P;
-      x2 = AA * BB % P;
-      z2 = E * ((AA + A24 * E % P) % P) % P;
-    }
-    [x2, x3] = cswap(swap, x2, x3);
-    [z2, z3] = cswap(swap, z2, z3);
-    return intToLe(x2 * modPow(z2, P - 2n, P) % P);
-  }
-  var BASE_POINT = (() => {
-    const b = new Uint8Array(32);
-    b[0] = 9;
-    return b;
-  })();
-  function x25519(priv, peerPub) {
-    const out = ladder(priv, peerPub);
-    if (out.every((b) => b === 0)) throw new Error("X25519: low-order public key refused");
-    return out;
-  }
-  function x25519Public(priv) {
-    return ladder(priv, BASE_POINT);
-  }
-
   // src/pairing.mjs
   var enc = new TextEncoder();
   var LABEL = enc.encode("HopMap-pair-v2");
@@ -155,6 +75,9 @@
   function b64u(b) {
     return b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
+  function unb64u(s) {
+    return unb64(String(s).replace(/-/g, "+").replace(/_/g, "/"));
+  }
   function concat(...parts) {
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let o = 0;
@@ -173,7 +96,28 @@
     }
     return out;
   }
-  function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
+  var PKCS8_X25519 = Uint8Array.from([48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 110, 4, 34, 4, 32]);
+  function importPriv(priv, subtle) {
+    if (!priv || priv.length !== 32) throw new Error("X25519: keys must be 32 bytes");
+    return subtle.importKey("pkcs8", concat(PKCS8_X25519, priv), { name: "X25519" }, true, ["deriveBits"]);
+  }
+  async function x25519Public(priv, subtle = globalThis.crypto.subtle) {
+    const jwk = await subtle.exportKey("jwk", await importPriv(priv, subtle));
+    return unb64u(jwk.x);
+  }
+  async function x25519(priv, pub, subtle = globalThis.crypto.subtle) {
+    if (!pub || pub.length !== 32) throw new Error("X25519: keys must be 32 bytes");
+    let bits;
+    try {
+      const peer = await subtle.importKey("raw", pub, { name: "X25519" }, true, []);
+      bits = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: peer }, await importPriv(priv, subtle), 256));
+    } catch (e) {
+      throw new Error("Pairing failed: low-order or invalid public key");
+    }
+    if (bits.every((b) => b === 0)) throw new Error("Pairing failed: low-order public key");
+    return bits;
+  }
+  async function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
     const rnd = (n) => cryptoImpl.getRandomValues(new Uint8Array(n));
     const sess = {
       vkPriv: vkPriv || rnd(32),
@@ -181,7 +125,7 @@
       s: s || rnd(16),
       exp: exp != null ? exp : Math.floor(nowSec != null ? nowSec : Date.now() / 1e3) + ttlSec
     };
-    sess.vk = x25519Public(sess.vkPriv);
+    sess.vk = await x25519Public(sess.vkPriv);
     sess.idHex = hex(sess.id);
     sess.qr = `${QR_PREFIX}id=${sess.idHex}&vk=${b64u(sess.vk)}&s=${b64u(sess.s)}&exp=${sess.exp}`;
     return sess;
@@ -230,7 +174,7 @@
       throw new Error("Pairing failed: malformed answer from the phone. Try again.");
     }
     const th = await transcriptHash(sess, pk, subtle);
-    const { kEnc, kSas } = await deriveKeys(x25519(sess.vkPriv, pk), sess.s, th, subtle);
+    const { kEnc, kSas } = await deriveKeys(await x25519(sess.vkPriv, pk, subtle), sess.s, th, subtle);
     const aes = await subtle.importKey("raw", kEnc, "AES-GCM", false, ["decrypt"]);
     let p;
     try {
@@ -252,11 +196,34 @@
     return isNaN(d) ? "" : d.toISOString();
   }
 
+  // src/phase-accuracy.mjs
+  function median(arr) {
+    const a = arr.filter((v) => typeof v === "number" && isFinite(v)).sort((x, y) => x - y);
+    if (!a.length) return null;
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  }
+  function accuracyByCategory(phases) {
+    const out = {};
+    const meds = {}, pool = {};
+    for (const ph of phases) {
+      const m = median(ph.accs);
+      if (m === null) continue;
+      (meds[ph.cat] = meds[ph.cat] || []).push(m);
+      (pool[ph.cat] = pool[ph.cat] || []).push(...ph.accs.filter((v) => typeof v === "number" && isFinite(v)));
+    }
+    for (const cat of Object.keys(meds)) {
+      out[cat] = { phases: meds[cat].length, medianOfMedians: median(meds[cat]), pooled: median(pool[cat]), min: Math.min(...meds[cat]), max: Math.max(...meds[cat]) };
+    }
+    return out;
+  }
+
   // src/i18n/en.mjs
   var en_default = {
     "pair.err.expired": "The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.",
     "pair.err.unreadable": "Pairing failed: unreadable answer from the phone. Try again.",
     "pair.err.sealTimeout": "The phone did not publish the trace for this desktop within {minutes} minutes. On the phone, tap \u201CMatches\u201D when both codes are equal, and check that it is online. Then try again.",
+    "pair.err.clockAhead": "This computer's clock is about {minutes} min ahead of the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.",
+    "pair.err.clockBehind": "This computer's clock is about {minutes} min behind the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.",
     "pair.countdown": "This code expires in {time}"
   };
 
@@ -1525,9 +1492,9 @@ ${rBlocks.join(",\n")}
     if (!a.length) return null;
     const mean = a.reduce((s2, v) => s2 + v, 0) / a.length;
     const s = [...a].sort((x, y) => x - y);
-    const median = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+    const median2 = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
     const sd = Math.sqrt(a.reduce((s2, v) => s2 + (v - mean) ** 2, 0) / a.length);
-    return { mean, median, sd };
+    return { mean, median: median2, sd };
   }
   var fmtSec = (s) => s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
   var fmtStat = (st, unit) => st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : "\u2014";
@@ -1660,11 +1627,12 @@ ${rBlocks.join(",\n")}
       </div>
     </div>`;
     }).join("");
+    const accByCat = accuracyByCategory(phases.map((ph) => ({ cat: ph.cat, accs: ph.rows.map((r) => r.acc) })));
     const catRows = ["vehicle", "walking", "stopped", "unknown"].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
       const s = catStats[cat] || { acc: [], speed: [], si: [] };
       const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
       const meta = PHASE_CAT[cat];
-      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
+      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${accByCat[cat] ? accByCat[cat].pooled.toFixed(1) + " m (phases " + accByCat[cat].min.toFixed(1) + "\u2013" + accByCat[cat].max.toFixed(1) + " m)" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
     }).join("");
     const withAcc = Object.entries(catStats).filter(([, v]) => v.acc.length);
     const corr = withAcc.length >= 2 ? (() => {
@@ -1675,7 +1643,7 @@ ${rBlocks.join(",\n")}
     <h2>\u{1F9ED} Phase analysis \u2014 ${traceLabel}</h2>
     <p class="hint">${pts.length} point(s) of the ${viewMode} trace \u2192 ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
-      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy (of phases)</th><th>median accuracy (all points; phase range)</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
@@ -2231,9 +2199,15 @@ ${rBlocks.join(",\n")}
      <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace\u2026</span></p>
      <span id="pairModalStatus" class="status" role="status"></span>`;
   }
-  function startPairSession() {
+  var pairStartSeq = 0;
+  async function startPairSession() {
     stopPairing();
-    const sess = newSession({ ttlSec: PAIR_TTL_SEC });
+    const seq = ++pairStartSeq;
+    const sess = await newSession({ ttlSec: PAIR_TTL_SEC });
+    if (seq !== pairStartSeq) {
+      wipeSession(sess);
+      return;
+    }
     pairing = { sess, respPath: responsePath(DAV_ROOT, sess), phase: "wait-resp", timer: null, busy: false, tried: /* @__PURE__ */ new Map() };
     renderQrStep(pairing);
     pairing.timer = setInterval(pollPairing, PAIR_POLL_MS);
@@ -2331,10 +2305,24 @@ ${rBlocks.join(",\n")}
       pr.busy = false;
     }
   }
+  function noteServerClock(pr, r) {
+    const t2 = Date.parse(r.headers.get("X-Dav-Date") || "");
+    if (!isNaN(t2)) pr.skewMs = Date.now() - t2;
+  }
+  function clockSkewHint(skewMs) {
+    if (typeof skewMs !== "number" || Math.abs(skewMs) < 6e4) return "";
+    const min = Math.round(Math.abs(skewMs) / 6e4);
+    return t(skewMs > 0 ? "pair.err.clockAhead" : "pair.err.clockBehind", { minutes: min });
+  }
   async function pollResponse(pr) {
     updateQrCountdown(pr);
     if (Date.now() / 1e3 > pr.sess.exp) {
-      throw new Error(t("pair.err.expired"));
+      try {
+        noteServerClock(pr, await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pr.respPath)));
+      } catch (e) {
+      }
+      const skew = clockSkewHint(pr.skewMs);
+      throw new Error((skew ? skew + " " : "") + t("pair.err.expired"));
     }
     let r;
     try {
@@ -2342,6 +2330,7 @@ ${rBlocks.join(",\n")}
     } catch (e) {
       return;
     }
+    noteServerClock(pr, r);
     if (pairing !== pr || !r.ok) return;
     const text = await r.text();
     let resp;

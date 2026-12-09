@@ -18,7 +18,7 @@ jobs:
         include:
           - os: windows-latest
             args: --win nsis
-          # AppImage only: a .deb needs a maintainer e-mail in package.json (not decided yet).
+          # AppImage only: no .deb target (owner decision 2026-12-09).
           - os: ubuntu-latest
             args: --linux AppImage
     runs-on: ${{ matrix.os }}

@@ -8,6 +8,7 @@
 import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
+import { accuracyByCategory } from './phase-accuracy.mjs';
 import { t, setLocale, pickLocale } from './i18n/index.mjs';
 
 setLocale(pickLocale(typeof navigator !== 'undefined' ? navigator.languages : []));
@@ -1546,12 +1547,14 @@ function analyzePhases() {
     </div>`;
   }).join('');
 
+  const accByCat = accuracyByCategory(phases.map((ph) => ({ cat: ph.cat, accs: ph.rows.map((r) => r.acc) })));
   const catRows = ['vehicle', 'walking', 'stopped', 'unknown'].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
     const s = catStats[cat] || { acc: [], speed: [], si: [] };
     const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
     const meta = PHASE_CAT[cat];
     return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td>` +
       `<td>${mA ? mA.median.toFixed(1) + ' m' : '—'}</td>` +
+      `<td>${accByCat[cat] ? accByCat[cat].pooled.toFixed(1) + ' m (phases ' + accByCat[cat].min.toFixed(1) + '–' + accByCat[cat].max.toFixed(1) + ' m)' : '—'}</td>` +
       `<td>${mS ? (mS.median * 3.6).toFixed(1) + ' km/h' : '—'}</td>` +
       `<td>${mI ? mI.median.toFixed(0) + ' s' : '—'}</td></tr>`;
   }).join('');
@@ -1564,7 +1567,7 @@ function analyzePhases() {
     <h2>🧭 Phase analysis — ${traceLabel}</h2>
     <p class="hint">${pts.length} point(s) of the ${viewMode} trace → ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
-      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy (of phases)</th><th>median accuracy (all points; phase range)</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
@@ -2156,9 +2159,12 @@ function renderCheckStep() {
      <span id="pairModalStatus" class="status" role="status"></span>`;
 }
 
-function startPairSession() {
+let pairStartSeq = 0;
+async function startPairSession() {
   stopPairing(); // never two sessions / pollers
-  const sess = Pair.newSession({ ttlSec: PAIR_TTL_SEC });
+  const seq = ++pairStartSeq;
+  const sess = await Pair.newSession({ ttlSec: PAIR_TTL_SEC });
+  if (seq !== pairStartSeq) { Pair.wipeSession(sess); return; } // cancelled or restarted while the key was made
   pairing = { sess, respPath: Pair.responsePath(DAV_ROOT, sess), phase: 'wait-resp', timer: null, busy: false, tried: new Map() };
   renderQrStep(pairing);
   pairing.timer = setInterval(pollPairing, PAIR_POLL_MS);
@@ -2266,14 +2272,31 @@ async function pollPairing() {
   }
 }
 
+/** Remembers how far this PC's clock is from the WebDAV server's (Date header, seconds resolution). */
+function noteServerClock(pr, r) {
+  const t = Date.parse(r.headers.get('X-Dav-Date') || '');
+  if (!isNaN(t)) pr.skewMs = Date.now() - t;
+}
+
+/** Hint text when this PC's clock differs from the server's by more than a minute, else ''. */
+function clockSkewHint(skewMs) {
+  if (typeof skewMs !== 'number' || Math.abs(skewMs) < 60000) return '';
+  const min = Math.round(Math.abs(skewMs) / 60000);
+  return t(skewMs > 0 ? 'pair.err.clockAhead' : 'pair.err.clockBehind', { minutes: min });
+}
+
 /** Phase 1: wait for HopMap/pairing/<id>.resp.json until the QR expires. */
 async function pollResponse(pr) {
   updateQrCountdown(pr);
   if (Date.now() / 1000 > pr.sess.exp) {
-    throw new Error(t('pair.err.expired'));
+    // One last request: the server's Date header tells whether this PC's clock is the reason.
+    try { noteServerClock(pr, await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pr.respPath))); } catch (e) { /* offline: no hint */ }
+    const skew = clockSkewHint(pr.skewMs);
+    throw new Error((skew ? skew + ' ' : '') + t('pair.err.expired'));
   }
   let r;
   try { r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pr.respPath)); } catch (e) { return; }
+  noteServerClock(pr, r);
   if (pairing !== pr || !r.ok) return; // 404: not answered yet; 423/502: transient
   const text = await r.text();
   let resp;

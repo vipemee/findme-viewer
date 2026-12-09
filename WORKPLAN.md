@@ -32,8 +32,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   "Forget this phone" (Advanced), an unpaired phone no longer leaves the previous trace on screen. e2e covers it.
 - [x] Linux `safeStorage`: when the backend is `basic_text` (no keyring) the key would be stored
   weakly; check `getSelectedStorageBackend()` and fall back to memory-only with a visible warning
-- [ ] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
-  because the PC clock is off (the phone says "expired")
+- [x] Clock skew: the phone tolerates `pairing_clock_skew_ms`; show a hint if the QR is refused
+  because the PC clock is off (2026-12-09: the proxy forwards the WebDAV `Date` header as `X-Dav-Date`; on QR expiry the viewer says the PC clock is N min ahead/behind when it differs by >= 1 min; e2e covers it, `0265711`)
 - [x] e2e tests for the unhappy paths: key no longer opens, viewer copy deleted, tampered response,
   "Codes differ", Cancel then re-open, wrong app password (clear message, no QR), expired QR (page clock
   jumped 11 min). "Phone on another account" is not testable viewer-side: the response never appears, which
@@ -46,7 +46,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 - [x] Per-launch random API token (2026-12-08): `X-HopMap-Token` checked in constant time; Electron delivers it over IPC
   (never in the HTML), the web version injects it in the page. Tested: `test/http.test.js`, e2e.
-- [~] PBKDF2 Web Worker: NOT needed as described: WebCrypto deriveKey already runs off the main thread in Chromium. If a freeze remains it is JSON.parse + drawTraceSets: profile that instead (W1)
+- [x] PBKDF2 Web Worker: closed, NOT needed as described: WebCrypto deriveKey already runs off the main thread in Chromium. If a freeze remains it is JSON.parse + drawTraceSets: profile that instead (W1)
 - [x] Wipe `paired.passphrase` string handling: JS strings can't be zeroed, keep the lifetime short
   (document the limit in a threat-model note)
 - [x] Threat-model note in `docs/THREAT-MODEL.md` (what the server, another local user, a malicious page can see)
@@ -55,22 +55,22 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 ## 4. Dependencies and build
 
 - [x] Upgrade **Electron 33** to 45.6.1 (2026-12-08; unit + e2e pass; its installer needs Node >= 22.12, so the zip was downloaded by hand and its sha256 checked)
-  - [ ] DEFERRED: native WebCrypto X25519 and delete `src/x25519.mjs` (needs an async API and pkcs8 import of raw keys; reworks the §13 vector tests and the RNG-pinning e2e; low gain)
+  - [x] Native WebCrypto X25519 and delete `src/x25519.mjs` (owner decision 2026-12-09, branch `feat/native-x25519`). Plan: private keys stay raw 32 random bytes from getRandomValues (so the e2e RNG pinning is unchanged), imported as pkcs8 (RFC 8410 prefix) for deriveBits; the public key is read back through a JWK export; `newSession` becomes async; an all-zero shared secret (OperationError) still maps to "low-order". Wire format is unchanged (standard X25519 on raw 32-byte keys); the RFC 7748 and §13 vector tests are the proof. No Android-side change.
     (keep the §13 test: it validates either implementation)
   - [x] re-run `npm run test:e2e` (it depends on `safeStorage` and the IPC guard)
 - [x] Bump `esbuild` (0.28.2) and `electron-builder` (26.18.0)
 - [~] Full `npm run dist` fails here (winCodeSign needs symlink privilege): enable Windows
   developer mode or build in CI; until then the manual `release/win-unpacked` refresh in AGENTS.md
-- [~] Linux targets (AppImage, deb): app code reviewed for Windows-only assumptions (none found: `path`, `app.getPath`,
+- [~] Linux targets (AppImage only: .deb dropped by owner decision 2026-12-09): app code reviewed for Windows-only assumptions (none found: `path`, `app.getPath`,
   `safeStorage`); AppImage build is in the release workflow and an experimental `e2e-linux` CI job (xvfb +
   gnome-keyring, `continue-on-error`) will give the first Linux smoke test: NEITHER HAS RUN YET. Still needs a human
-  on a real desktop: `Esc`/focus behaviour, keyring prompt, .deb (maintainer e-mail decision)
+  on a real desktop: `Esc`/focus behaviour, keyring prompt
 - [x] CI (.github/workflows/ci.yml, not yet run on GitHub): build the bundle, run `test:unit`, `test:e2e`, and fail if `public/bundle.js` differs
   from the source (or stop committing it) (W2)
 - [~] Release assets: names `HopMap-Viewer-${version}-${os}-${arch}.${ext}`, tag-triggered draft-release workflow
   (`.github/workflows/release.yml`, NOT yet run), no auto-update by design (privacy: no network call of its own).
-  Open: a .deb needs a maintainer e-mail in package.json (user decision), macOS dmg is not built (nobody to test),
-  code signing (Windows SmartScreen will warn on an unsigned installer)
+  Open: macOS dmg is not built (nobody to test),
+  code signing: DEFERRED by owner decision 2026-12-09 (Windows SmartScreen will warn on an unsigned installer)
 - [x] `.gitattributes` (`* text=auto eol=lf`) to stop the LF/CRLF warnings on every commit
 - [x] Node: system Node is v15; document one supported way to run tests (currently Electron's Node via
   `ELECTRON_RUN_AS_NODE=1`)
@@ -82,7 +82,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [x] Per-motion-mode segment colours: opt-in "Colour hops by motion" toggle + legend (walking / vehicle / stopped, from the points' `movement` stamp, same inheritance rule as the phase analysis); off by default so a phone stays one colour. Applies to the selected phone and imports; other phones keep their colour. e2e covers it.
 - [x] Show how stale the copy is more visibly (e.g. orange badge when `exportedAt` is older than
   2× the phone's re-seal interval)
-- [ ] Phase analysis: phase-to-phase median accuracy vs category correlation (open TODO item)
+- [x] Phase analysis: phase-to-phase median accuracy vs category correlation (2026-12-09: the motion-type table gains "median accuracy (all points; phase range)"; `src/phase-accuracy.mjs`, `test/phase-accuracy.test.mjs`)
+- [ ] Profile the freeze on open (JSON.parse + drawTraceSets), separate from PBKDF2; no work planned
 - [ ] Groups: today only the paired phone's own trace is shown; viewer support for
   `HopMap/<groupId>/` (members, colours, icons) depends on the app's A4-1 and A0-5
 - [~] Accessibility pass: done: button fills under white text darkened to 5.3:1 (`--btn`), store folders and
@@ -98,8 +99,8 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 - [ ] A0-9 `hist/` format change (per-hour batches): needs a viewer reader if the viewer ever reads
   `hist/` itself (it does not today, it uses the sealed copy)
-- [ ] A1-11 Nextcloud versions/trash keep old copies of `keystore.sealed.viewer`: the viewer
-  doc should say so (an old copy stays decryptable with its old key)
+- [x] A1-11 Nextcloud versions/trash keep old copies of `keystore.sealed.viewer`: the viewer
+  doc should say so (an old copy stays decryptable with its old key): already in `docs/THREAT-MODEL.md` "Old copies"
 - [ ] App-side motion validation (`MovementStateMachine`), counterpart of the viewer's
   `motionVerdict()`
 - [ ] Ticking the A1-1 line in the App section: the viewer side is done (this repo, `47aa047`)
@@ -143,13 +144,13 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 
 Source: `FindMe TODO.md` (imported items were removed from it; backup in `C:\data\vincent\github\FindMe-TODO.backup-2026-12-09.md`). Items marked `[~]` carry their progress notes; some overlap items of the sections above (same A*/W* ids): merge when working on them.
 
-- [ ] Analyse the phase to phase median accuracy to see if there is a correlation between category or phase and accuracy
-- [ ] W1 PBKDF2 (600k) in a Web Worker — still on the UI thread (~1 s freeze per open; opens are now cached by mtime)
-- [ ] W1 upgrade Electron 33 (EOL) to a supported major (then WebCrypto X25519 is native and src/x25519.mjs can go), bump esbuild 0.17 and electron-builder
-- [ ] W2 public/bundle.js is committed build output: add a CI check (or build in CI)
-- [~] W3 remaining: map loading indicator + fit-to-trace DONE (2026-12-08); date-range filter, per-mode segment colours (after A3) still open
-- [~] viewer open (see WORKPLAN.md in the repo): Linux build/smoke test, .deb maintainer e-mail, native X25519, raw/phases for non-selected phones, group traces (needs A4-1 / A0-5)
-- [ ] show `last_fix_ts` ("position measured <time>") in the viewer, like the phone map does (from the A2-6 note)
+- [x] Analyse the phase to phase median accuracy to see if there is a correlation between category or phase and accuracy (see section 5)
+- [x] W1 PBKDF2 (600k) in a Web Worker: closed as not needed (owner decision 2026-12-09: WebCrypto deriveKey already runs off the main thread; see section 3). Original note: still on the UI thread (~1 s freeze per open; opens are now cached by mtime)
+- [x] W1 upgrade Electron 33 (EOL) to a supported major (done: 45.6.1, esbuild and electron-builder bumped; see section 4). Native X25519 stays deferred
+- [x] W2 public/bundle.js is committed build output: CI check exists (`git diff --exit-code -- public/bundle.js` in .github/workflows/ci.yml, job `unit`)
+- [x] W3: map loading indicator, fit-to-trace, date-range filter and per-mode segment colours all done (section 5)
+- [~] viewer open (see WORKPLAN.md in the repo): Linux build/smoke test, native X25519 (branch feat/native-x25519), raw/phases for non-selected phones, group traces (needs A4-1 / A0-5)
+- [x] show `last_fix_ts` ("position measured <time>") in the viewer, like the phone map does (`e776c42`)
 
 ## CI fixes (2026-12-09)
 

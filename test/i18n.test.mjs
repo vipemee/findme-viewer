@@ -8,6 +8,9 @@ assert.match(t('pair.err.sealTimeout', { minutes: 10 }), /within 10 minutes/);
 assert.strictEqual(t('no.such.key'), 'no.such.key');
 assert.strictEqual(t('pair.countdown'), 'This code expires in {time}'); // missing param left visible
 
+assert.match(t('pair.err.clockAhead', { minutes: 11 }), /about 11 min ahead/);
+assert.match(t('pair.err.clockBehind', { minutes: 3 }), /about 3 min behind/);
+
 // A locale registers itself; missing keys fall back to English; unknown locales fall back to en
 registerLocale('xx', { 'pair.countdown': 'XX {time}' });
 assert.deepStrictEqual(availableLocales().sort(), ['en', 'xx']);
