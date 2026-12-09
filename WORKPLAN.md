@@ -154,3 +154,9 @@ Source: `FindMe TODO.md` (imported items were removed from it; backup in `C:\dat
 ## CI fixes (2026-12-09)
 
 - [x] e2e "contrast (two phones view)" failed in CI: the audit flagged a Leaflet tooltip at computed opacity 0.00 (invisible, ratio 1.00). Audit now skips fully transparent (effective opacity < 0.01) elements; 4.5 threshold unchanged for visible ones (`test/contrast-audit.cjs`)
+
+## 6. Shared contract: last_fix_ts ("position measured"), hopmap checklist r3
+
+- [x] Parse properties.last_fix_ts (hopmap PositionPolicy.PROP_LAST_FIX_TS, dev23). Contract check: the phone writes an ISO-8601 UTC string (displayTimestamp(p), same format as replaced_timestamp), NOT epoch ms; viewer accepts ISO text and epoch ms, tolerates absence (older phones).
+- [x] Marker popups show last seen AND position measured (when present)
+- [x] Unit test test/last-fix.test.mjs (in npm test / test:unit)

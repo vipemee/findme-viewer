@@ -10,6 +10,8 @@ Per-release novelties, by category. Newest first.
 
 ### Improvements
 
+- Marker details show "last seen" and "position measured" (heartbeat last_fix_ts, hopmap dev23+); older phones without the field show last seen only
+
 ### New features
 
 - Process aligned with the HopMap app: `WORKPLAN.md`, `WHATSNEW.md`, `checklist.md` (no product change).

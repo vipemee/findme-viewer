@@ -1,0 +1,2 @@
+- [ ] Test "position measured" in the viewer: with a phone on hopmap dev23+ (heartbeat), open the marker popup: it must show "last seen" and "position measured" (older when the phone has no fresh fix); with an older phone only "last seen". Branch feat/last-fix-ts.
+- [ ] Test "position measured" in the viewer: with a phone on hopmap dev23+ (heartbeat), open the marker popup: it must show "last seen" and "position measured" (older when the phone has no fresh fix); with an older phone only "last seen". Branch feat/last-fix-ts.

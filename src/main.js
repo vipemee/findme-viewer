@@ -7,6 +7,7 @@
  */
 import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
+import { lastFixIso } from './last-fix.mjs';
 
 const $ = (id) => document.getElementById(id);
 const map = L.map('map').setView([48.8566, 2.3522], 5);
@@ -309,7 +310,7 @@ function drawOverlay(dir, sets) {
     addHopTrace(layer, pts, null, st);
     const last = pts[pts.length - 1];
     L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false })
-      .bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${fmtTs(last.dts || last.ts)}`)
+      .bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`)
       .addTo(layer);
   }
   overlays.set(dir, { layer, sets, pts });
@@ -681,6 +682,11 @@ function fmtTs(ts) {
 
 /* ---------- keyboard step-through (← →) over the filtered trace ---------- */
 
+/** Popup lines: last seen + (when the phone sent last_fix_ts) position measured. */
+function seenHtml(p) {
+  return 'last seen ' + fmtTs(p.dts || p.ts) + (p.fix ? '<br>position measured ' + fmtTs(p.fix) : '');
+}
+
 function escHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -697,7 +703,8 @@ function toPtsLocal(features) {
       const t = typeof raw === 'number' ? raw : (Date.parse(raw || '') || 0);
       const ts = typeof raw === 'number' ? new Date(raw).toISOString() : String(raw || '');
       const dts = f.properties?.replaced_timestamp || ts;
-      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t };
+      // fix = time of the last real GPS fix (heartbeat last_fix_ts), '' on older phones.
+      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t, fix: lastFixIso(f.properties) };
     })
     .sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
 }
@@ -1034,7 +1041,7 @@ function drawFeatures(features) {
   const last = pts[pts.length - 1];
   const acc = last.f.properties?.accuracy_m;
   const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-  marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+  marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
   if (acc) L.circle([last.lat, last.lon], { radius: acc, color: '#2e8b57', opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
   traceLayer.addTo(map);
   updateEmptyState();
@@ -1158,7 +1165,7 @@ function drawTraceSets(allSets) {
     const last = filteredPts[filteredPts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
     if (followPosition) {
       const zoom = Math.max(map.getZoom(), 14);
