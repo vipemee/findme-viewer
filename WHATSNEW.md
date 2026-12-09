@@ -10,6 +10,7 @@ Per-release novelties, by category. Newest first.
 
 ### Improvements
 
+- When the pairing QR expires and this PC's clock differs from the server's by a minute or more, the message now says so (the phone refuses a code with a wrong time); the local proxy forwards the WebDAV `Date` header as `X-Dav-Date`
 - Marker details show "last seen" and "position measured" (heartbeat last_fix_ts, hopmap dev23+); older phones without the field show last seen only
 
 ### New features

@@ -244,6 +244,14 @@
     return { p, sas, passphrase: passphraseOf(p) };
   }
 
+  // src/last-fix.mjs
+  function lastFixIso(props) {
+    const v = props && props.last_fix_ts;
+    if (v === void 0 || v === null || v === "") return "";
+    const d = new Date(typeof v === "number" ? v : String(v));
+    return isNaN(d) ? "" : d.toISOString();
+  }
+
   // src/main.js
   var $ = (id) => document.getElementById(id);
   var map = L.map("map").setView([48.8566, 2.3522], 5);
@@ -502,7 +510,7 @@
       const st = deviceStyle(dir);
       addHopTrace(layer, pts, null, st);
       const last = pts[pts.length - 1];
-      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${fmtTs(last.dts || last.ts)}`).addTo(layer);
+      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`).addTo(layer);
     }
     overlays.set(dir, { layer, sets, pts });
     if (appMode === "murena" && !hiddenDevices.has(dir)) layer.addTo(map);
@@ -871,6 +879,9 @@
     const utc = d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return d.toLocaleString(void 0, { hour12: false }) + "  (" + utc + ")";
   }
+  function seenHtml(p) {
+    return "last seen " + fmtTs(p.dts || p.ts) + (p.fix ? "<br>position measured " + fmtTs(p.fix) : "");
+  }
   function escHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
@@ -880,7 +891,7 @@
       const t = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
       const ts = typeof raw === "number" ? new Date(raw).toISOString() : String(raw || "");
       const dts = f.properties?.replaced_timestamp || ts;
-      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t };
+      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t, fix: lastFixIso(f.properties) };
     }).sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
   }
   var selCircle = null;
@@ -1191,7 +1202,7 @@ ${rBlocks.join(",\n")}
     const last = pts[pts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
     updateEmptyState();
@@ -1303,7 +1314,7 @@ ${rBlocks.join(",\n")}
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-      marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+      marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
       if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
@@ -2292,10 +2303,24 @@ ${rBlocks.join(",\n")}
       pr.busy = false;
     }
   }
+  function noteServerClock(pr, r) {
+    const t = Date.parse(r.headers.get("X-Dav-Date") || "");
+    if (!isNaN(t)) pr.skewMs = Date.now() - t;
+  }
+  function clockSkewHint(skewMs) {
+    if (typeof skewMs !== "number" || Math.abs(skewMs) < 6e4) return "";
+    const min = Math.round(Math.abs(skewMs) / 6e4);
+    return `This computer's clock is about ${min} min ${skewMs > 0 ? "ahead of" : "behind"} the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.`;
+  }
   async function pollResponse(pr) {
     updateQrCountdown(pr);
     if (Date.now() / 1e3 > pr.sess.exp) {
-      throw new Error("The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
+      try {
+        noteServerClock(pr, await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pr.respPath)));
+      } catch (e) {
+      }
+      const skew = clockSkewHint(pr.skewMs);
+      throw new Error((skew ? skew + " " : "") + "The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
     }
     let r;
     try {
@@ -2303,6 +2328,7 @@ ${rBlocks.join(",\n")}
     } catch (e) {
       return;
     }
+    noteServerClock(pr, r);
     if (pairing !== pr || !r.ok) return;
     const text = await r.text();
     let resp;

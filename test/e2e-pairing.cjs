@@ -428,6 +428,7 @@ async function run() {
   await beginPairing();
   await js(`(() => { const real = window.__realNow; Date.now = () => real() + 11 * 60 * 1000; })()`);
   await waitFor(`/expired/.test(document.getElementById('pairModalBody').textContent)`, 'QR expiry message');
+  if (!/clock is about 11 min ahead/.test(await js(`document.getElementById('pairModalBody').textContent`))) throw new Error('no clock-skew hint on the expired QR');
   await js(`void (Date.now = window.__realNow)`);
   await closeModal();
   ok('unhappy path: expired QR stops the pairing with help text');

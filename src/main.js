@@ -2263,14 +2263,31 @@ async function pollPairing() {
   }
 }
 
+/** Remembers how far this PC's clock is from the WebDAV server's (Date header, seconds resolution). */
+function noteServerClock(pr, r) {
+  const t = Date.parse(r.headers.get('X-Dav-Date') || '');
+  if (!isNaN(t)) pr.skewMs = Date.now() - t;
+}
+
+/** Hint text when this PC's clock differs from the server's by more than a minute, else ''. */
+function clockSkewHint(skewMs) {
+  if (typeof skewMs !== 'number' || Math.abs(skewMs) < 60000) return '';
+  const min = Math.round(Math.abs(skewMs) / 60000);
+  return `This computer's clock is about ${min} min ${skewMs > 0 ? 'ahead of' : 'behind'} the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.`;
+}
+
 /** Phase 1: wait for HopMap/pairing/<id>.resp.json until the QR expires. */
 async function pollResponse(pr) {
   updateQrCountdown(pr);
   if (Date.now() / 1000 > pr.sess.exp) {
-    throw new Error('The QR code expired before the phone answered. On the phone, open HopMap → Settings → “Pair a desktop app…”, check that it is signed in to the same Murena account, then try again.');
+    // One last request: the server's Date header tells whether this PC's clock is the reason.
+    try { noteServerClock(pr, await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pr.respPath))); } catch (e) { /* offline: no hint */ }
+    const skew = clockSkewHint(pr.skewMs);
+    throw new Error((skew ? skew + ' ' : '') + 'The QR code expired before the phone answered. On the phone, open HopMap → Settings → “Pair a desktop app…”, check that it is signed in to the same Murena account, then try again.');
   }
   let r;
   try { r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pr.respPath)); } catch (e) { return; }
+  noteServerClock(pr, r);
   if (pairing !== pr || !r.ok) return; // 404: not answered yet; 423/502: transient
   const text = await r.text();
   let resp;
