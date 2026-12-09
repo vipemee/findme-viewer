@@ -2,6 +2,8 @@
 /**
  * WCAG AA contrast audit, run inside the page: every visible text element against its effective
  * background (backgrounds composited up the tree, opacity applied). 4.5:1, or 3:1 for large text.
+ * Fully transparent elements (effective opacity < 0.01, e.g. idle/fading Leaflet tooltips) are not visible,
+ * so skipped; partly visible ones are still checked against the full threshold.
  * Disabled controls are exempt (WCAG), as is the Leaflet attribution (third-party markup).
  * Returns the list of failures (empty = all good). Used by test/e2e-pairing.cjs.
  */
@@ -34,6 +36,7 @@ module.exports = `(() => {
     if (el.closest('[hidden], .leaflet-control-attribution')) continue;
     if (el.disabled || el.closest('button:disabled')) continue;
     let op = 1; for (let e = el; e; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
+    if (op < 0.01) continue; // fully transparent = not visible (e.g. Leaflet tooltips at opacity 0 outside their fade)
     const bg = bgOf(el);
     let fg = parse(cs.color); if (!fg) continue;
     fg = over({ ...fg, a: fg.a * op }, bg);

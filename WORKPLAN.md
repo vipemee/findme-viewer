@@ -137,3 +137,20 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
 - [x] W1 robustness (proxy 404 pass-through, path encoding, parallel PROPFIND), W2 cleanup, W3 UX
 - [x] Stale `release/win-unpacked/resources/app.asar` removed (it shadowed every refresh since Dec 6)
 - [x] FindMe `docs/` checklists ticked (uncommitted in that repo)
+
+
+## Imported from the personal TODO file (2026-12-09)
+
+Source: `FindMe TODO.md` (imported items were removed from it; backup in `C:\data\vincent\github\FindMe-TODO.backup-2026-12-09.md`). Items marked `[~]` carry their progress notes; some overlap items of the sections above (same A*/W* ids): merge when working on them.
+
+- [ ] Analyse the phase to phase median accuracy to see if there is a correlation between category or phase and accuracy
+- [ ] W1 PBKDF2 (600k) in a Web Worker — still on the UI thread (~1 s freeze per open; opens are now cached by mtime)
+- [ ] W1 upgrade Electron 33 (EOL) to a supported major (then WebCrypto X25519 is native and src/x25519.mjs can go), bump esbuild 0.17 and electron-builder
+- [ ] W2 public/bundle.js is committed build output: add a CI check (or build in CI)
+- [~] W3 remaining: map loading indicator + fit-to-trace DONE (2026-12-08); date-range filter, per-mode segment colours (after A3) still open
+- [~] viewer open (see WORKPLAN.md in the repo): Linux build/smoke test, .deb maintainer e-mail, native X25519, raw/phases for non-selected phones, group traces (needs A4-1 / A0-5)
+- [ ] show `last_fix_ts` ("position measured <time>") in the viewer, like the phone map does (from the A2-6 note)
+
+## CI fixes (2026-12-09)
+
+- [x] e2e "contrast (two phones view)" failed in CI: the audit flagged a Leaflet tooltip at computed opacity 0.00 (invisible, ratio 1.00). Audit now skips fully transparent (effective opacity < 0.01) elements; 4.5 threshold unchanged for visible ones (`test/contrast-audit.cjs`)
