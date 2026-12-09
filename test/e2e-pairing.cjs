@@ -175,9 +175,9 @@ async function phoneResponse(sess, { tamper = false } = {}) {
   const phonePriv = globalThis.crypto.getRandomValues(new Uint8Array(32));
   const P = globalThis.crypto.getRandomValues(new Uint8Array(32));
   const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const pk = x25519Public(phonePriv);
+  const pk = await x25519Public(phonePriv);
   const th = await Pair.transcriptHash(sess, pk);
-  const { kEnc, kSas } = await Pair.deriveKeys(x25519(phonePriv, sess.vk), sess.s, th);
+  const { kEnc, kSas } = await Pair.deriveKeys(await x25519(phonePriv, sess.vk), sess.s, th);
   const aes = await subtle.importKey('raw', kEnc, 'AES-GCM', false, ['encrypt']);
   const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: th }, aes, P));
   if (tamper) ct[0] ^= 0xff;
@@ -190,7 +190,7 @@ async function phoneResponse(sess, { tamper = false } = {}) {
 
 async function run() {
   Pair = await import(pathToFileURL(path.join(__dirname, '../src/pairing.mjs')).href);
-  ({ x25519, x25519Public } = await import(pathToFileURL(path.join(__dirname, '../src/x25519.mjs')).href));
+  ({ x25519, x25519Public } = Pair);
   const subtle = globalThis.crypto.subtle;
 
   const dav = davServer();

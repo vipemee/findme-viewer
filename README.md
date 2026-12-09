@@ -87,7 +87,7 @@ Specification: `docs/PAIRING-V2.md` in the HopMap repository. In short:
   the whole exchange.
 - Both screens show a short code derived from the same keys; the phone shares nothing until you
   confirm they match. This stops a server, or another phone that scanned your QR, from taking part.
-- Implementation: `src/pairing.mjs`, `src/x25519.mjs` (Electron 33 has no WebCrypto X25519).
+- Implementation: `src/pairing.mjs` (X25519 through native WebCrypto).
 
 ## Sealed trace format (`keystore.sealed.viewer`)
 

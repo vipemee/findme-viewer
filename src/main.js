@@ -2153,9 +2153,12 @@ function renderCheckStep() {
      <span id="pairModalStatus" class="status" role="status"></span>`;
 }
 
-function startPairSession() {
+let pairStartSeq = 0;
+async function startPairSession() {
   stopPairing(); // never two sessions / pollers
-  const sess = Pair.newSession({ ttlSec: PAIR_TTL_SEC });
+  const seq = ++pairStartSeq;
+  const sess = await Pair.newSession({ ttlSec: PAIR_TTL_SEC });
+  if (seq !== pairStartSeq) { Pair.wipeSession(sess); return; } // cancelled or restarted while the key was made
   pairing = { sess, respPath: Pair.responsePath(DAV_ROOT, sess), phase: 'wait-resp', timer: null, busy: false, tried: new Map() };
   renderQrStep(pairing);
   pairing.timer = setInterval(pollPairing, PAIR_POLL_MS);
