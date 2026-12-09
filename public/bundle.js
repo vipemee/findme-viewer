@@ -196,6 +196,27 @@
     return isNaN(d) ? "" : d.toISOString();
   }
 
+  // src/phase-accuracy.mjs
+  function median(arr) {
+    const a = arr.filter((v) => typeof v === "number" && isFinite(v)).sort((x, y) => x - y);
+    if (!a.length) return null;
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  }
+  function accuracyByCategory(phases) {
+    const out = {};
+    const meds = {}, pool = {};
+    for (const ph of phases) {
+      const m = median(ph.accs);
+      if (m === null) continue;
+      (meds[ph.cat] = meds[ph.cat] || []).push(m);
+      (pool[ph.cat] = pool[ph.cat] || []).push(...ph.accs.filter((v) => typeof v === "number" && isFinite(v)));
+    }
+    for (const cat of Object.keys(meds)) {
+      out[cat] = { phases: meds[cat].length, medianOfMedians: median(meds[cat]), pooled: median(pool[cat]), min: Math.min(...meds[cat]), max: Math.max(...meds[cat]) };
+    }
+    return out;
+  }
+
   // src/main.js
   var $ = (id) => document.getElementById(id);
   var map = L.map("map").setView([48.8566, 2.3522], 5);
@@ -1441,9 +1462,9 @@ ${rBlocks.join(",\n")}
     if (!a.length) return null;
     const mean = a.reduce((s2, v) => s2 + v, 0) / a.length;
     const s = [...a].sort((x, y) => x - y);
-    const median = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+    const median2 = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
     const sd = Math.sqrt(a.reduce((s2, v) => s2 + (v - mean) ** 2, 0) / a.length);
-    return { mean, median, sd };
+    return { mean, median: median2, sd };
   }
   var fmtSec = (s) => s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
   var fmtStat = (st, unit) => st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : "\u2014";
@@ -1576,11 +1597,12 @@ ${rBlocks.join(",\n")}
       </div>
     </div>`;
     }).join("");
+    const accByCat = accuracyByCategory(phases.map((ph) => ({ cat: ph.cat, accs: ph.rows.map((r) => r.acc) })));
     const catRows = ["vehicle", "walking", "stopped", "unknown"].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
       const s = catStats[cat] || { acc: [], speed: [], si: [] };
       const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
       const meta = PHASE_CAT[cat];
-      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
+      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${accByCat[cat] ? accByCat[cat].pooled.toFixed(1) + " m (phases " + accByCat[cat].min.toFixed(1) + "\u2013" + accByCat[cat].max.toFixed(1) + " m)" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
     }).join("");
     const withAcc = Object.entries(catStats).filter(([, v]) => v.acc.length);
     const corr = withAcc.length >= 2 ? (() => {
@@ -1591,7 +1613,7 @@ ${rBlocks.join(",\n")}
     <h2>\u{1F9ED} Phase analysis \u2014 ${traceLabel}</h2>
     <p class="hint">${pts.length} point(s) of the ${viewMode} trace \u2192 ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
-      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy (of phases)</th><th>median accuracy (all points; phase range)</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
@@ -2253,10 +2275,24 @@ ${rBlocks.join(",\n")}
       pr.busy = false;
     }
   }
+  function noteServerClock(pr, r) {
+    const t = Date.parse(r.headers.get("X-Dav-Date") || "");
+    if (!isNaN(t)) pr.skewMs = Date.now() - t;
+  }
+  function clockSkewHint(skewMs) {
+    if (typeof skewMs !== "number" || Math.abs(skewMs) < 6e4) return "";
+    const min = Math.round(Math.abs(skewMs) / 6e4);
+    return `This computer's clock is about ${min} min ${skewMs > 0 ? "ahead of" : "behind"} the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.`;
+  }
   async function pollResponse(pr) {
     updateQrCountdown(pr);
     if (Date.now() / 1e3 > pr.sess.exp) {
-      throw new Error("The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
+      try {
+        noteServerClock(pr, await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pr.respPath)));
+      } catch (e) {
+      }
+      const skew = clockSkewHint(pr.skewMs);
+      throw new Error((skew ? skew + " " : "") + "The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
     }
     let r;
     try {
@@ -2264,6 +2300,7 @@ ${rBlocks.join(",\n")}
     } catch (e) {
       return;
     }
+    noteServerClock(pr, r);
     if (pairing !== pr || !r.ok) return;
     const text = await r.text();
     let resp;

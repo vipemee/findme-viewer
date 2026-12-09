@@ -90,9 +90,9 @@ function apiRequestAllowed(req, token) {
   return req.headers['x-hopmap-client'] === '1' && tokenOk(req, token);
 }
 
-function sendJson(res, code, obj) {
+function sendJson(res, code, obj, extra) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...(extra || {}) });
   res.end(body);
 }
 
@@ -131,7 +131,7 @@ function davRequest(method, urlStr, auth, depth, body, contentType) {
     }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ code: res.statusCode, body: Buffer.concat(chunks) }));
+      res.on('end', () => resolve({ code: res.statusCode, body: Buffer.concat(chunks), date: res.headers.date || '' }));
     });
     req.on('timeout', () => req.destroy(new Error('WebDAV request timed out')));
     req.on('error', reject);
@@ -330,10 +330,10 @@ function createServer(opts = {}) {
       davRequest('GET', url, davSession.auth, null, null)
         .then((r) => {
           if (r.code === 200) {
-            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(r.date ? { 'X-Dav-Date': r.date } : {}) });
             res.end(r.body);
           } else {
-            sendJson(res, apiStatus(r.code), { error: 'GET HTTP ' + r.code });
+            sendJson(res, apiStatus(r.code), { error: 'GET HTTP ' + r.code }, r.date ? { 'X-Dav-Date': r.date } : undefined);
           }
         })
         .catch((e) => sendJson(res, 502, { error: String(e.message || e) }));
