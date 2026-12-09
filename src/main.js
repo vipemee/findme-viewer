@@ -8,6 +8,9 @@
 import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
+import { t, setLocale, pickLocale } from './i18n/index.mjs';
+
+setLocale(pickLocale(typeof navigator !== 'undefined' ? navigator.languages : []));
 
 const $ = (id) => document.getElementById(id);
 const map = L.map('map').setView([48.8566, 2.3522], 5);
@@ -2196,7 +2199,7 @@ function updateQrCountdown(pr) {
   const el = $('pairExpiry');
   if (!el || pr.phase !== 'wait-resp') return;
   const left = Math.max(0, pr.sess.exp - Math.floor(Date.now() / 1000));
-  el.textContent = `This code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  el.textContent = t('pair.countdown', { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` });
 }
 
 function renderSasStep(pr) {
@@ -2267,14 +2270,14 @@ async function pollPairing() {
 async function pollResponse(pr) {
   updateQrCountdown(pr);
   if (Date.now() / 1000 > pr.sess.exp) {
-    throw new Error('The QR code expired before the phone answered. On the phone, open HopMap → Settings → “Pair a desktop app…”, check that it is signed in to the same Murena account, then try again.');
+    throw new Error(t('pair.err.expired'));
   }
   let r;
   try { r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(pr.respPath)); } catch (e) { return; }
   if (pairing !== pr || !r.ok) return; // 404: not answered yet; 423/502: transient
   const text = await r.text();
   let resp;
-  try { resp = JSON.parse(text); } catch (e) { throw new Error('Pairing failed: unreadable answer from the phone. Try again.'); }
+  try { resp = JSON.parse(text); } catch (e) { throw new Error(t('pair.err.unreadable')); }
   const opened = await Pair.openResponse(pr.sess, resp); // throws on any mismatch: never retried with another file
   if (pairing !== pr) { opened.p.fill(0); return; }
   opened.p.fill(0);
@@ -2291,7 +2294,7 @@ async function pollResponse(pr) {
  *  version is tried once, so another device's (or an older) copy costs one failed attempt. */
 async function pollSealed(pr) {
   if (Date.now() > pr.sealDeadline) {
-    throw new Error('The phone did not publish the trace for this desktop within 10 minutes. On the phone, tap “Matches” when both codes are equal, and check that it is online. Then try again.');
+    throw new Error(t('pair.err.sealTimeout', { minutes: SEAL_WAIT_MS / 60000 }));
   }
   let tree;
   try {

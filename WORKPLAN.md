@@ -92,7 +92,7 @@ Legend: `[ ]` open · `[~]` partly done · `[x]` done · **(user)** needs the ow
   code chips, walking/stopped colours, tree metadata. Open: screen-reader test of the pairing modal and of the
   map points (needs a human with a screen reader; Leaflet markers are not keyboard-reachable, ← → stepping
   covers the trace)
-- [ ] Message language: UI is English only; decide on `fr` when the app ships `values-fr` (A4-9)
+- [~] Message language: UI is English only. i18n scaffold done on branch `feat/i18n-scaffold` (owner decision 2026-12-09): `src/i18n/` (en catalogue, `t()`, `registerLocale`, `pickLocale`, `applyStatic` for `data-i18n`), the pairing messages migrated as a first batch, `test/i18n.test.mjs`. No wire/contract change. Open: migrate the remaining strings of `src/main.js` and `public/index.html` progressively; write `fr.mjs` when the app ships `values-fr` (A4-9)
 
 ## 6. Cross-repo dependencies (owned by the Android app agent)
 

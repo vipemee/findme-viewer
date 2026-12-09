@@ -80,8 +80,8 @@
   }
   function cswap(swap, a, b) {
     const mask = 0n - swap;
-    const t = (a ^ b) & mask;
-    return [a ^ t, b ^ t];
+    const t2 = (a ^ b) & mask;
+    return [a ^ t2, b ^ t2];
   }
   function ladder(kBytes, uBytes) {
     if (kBytes.length !== 32 || uBytes.length !== 32) throw new Error("X25519: keys must be 32 bytes");
@@ -94,8 +94,8 @@
     u[31] &= 127;
     const x1 = leToInt(u) % P;
     let x2 = 1n, z2 = 0n, x3 = x1, z3 = 1n, swap = 0n;
-    for (let t = 254; t >= 0; t--) {
-      const kt = kInt >> BigInt(t) & 1n;
+    for (let t2 = 254; t2 >= 0; t2--) {
+      const kt = kInt >> BigInt(t2) & 1n;
       const ns = swap ^ kt;
       [x2, x3] = cswap(ns, x2, x3);
       [z2, z3] = cswap(ns, z2, z3);
@@ -244,7 +244,43 @@
     return { p, sas, passphrase: passphraseOf(p) };
   }
 
+  // src/last-fix.mjs
+  function lastFixIso(props) {
+    const v = props && props.last_fix_ts;
+    if (v === void 0 || v === null || v === "") return "";
+    const d = new Date(typeof v === "number" ? v : String(v));
+    return isNaN(d) ? "" : d.toISOString();
+  }
+
+  // src/i18n/en.mjs
+  var en_default = {
+    "pair.err.expired": "The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.",
+    "pair.err.unreadable": "Pairing failed: unreadable answer from the phone. Try again.",
+    "pair.err.sealTimeout": "The phone did not publish the trace for this desktop within {minutes} minutes. On the phone, tap \u201CMatches\u201D when both codes are equal, and check that it is online. Then try again.",
+    "pair.countdown": "This code expires in {time}"
+  };
+
+  // src/i18n/index.mjs
+  var catalogues = { en: en_default };
+  var current = "en";
+  function pickLocale(requested) {
+    for (const tag of [].concat(requested || [])) {
+      const lang = String(tag).toLowerCase().split("-")[0];
+      if (catalogues[lang]) return lang;
+    }
+    return "en";
+  }
+  function setLocale(lang) {
+    current = catalogues[lang] ? lang : "en";
+    return current;
+  }
+  function t(key, params) {
+    const msg = (catalogues[current] && catalogues[current][key]) ?? en_default[key] ?? key;
+    return String(msg).replace(/\{(\w+)\}/g, (m, name) => params && name in params ? String(params[name]) : m);
+  }
+
   // src/main.js
+  setLocale(pickLocale(typeof navigator !== "undefined" ? navigator.languages : []));
   var $ = (id) => document.getElementById(id);
   var map = L.map("map").setView([48.8566, 2.3522], 5);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -366,11 +402,11 @@
     const model = d && [d.manufacturer, d.model].filter(Boolean).join(" ");
     return model || (storePath.split("/").pop() || storePath);
   }
-  function setDevTitle(t) {
+  function setDevTitle(t2) {
     const el = $("devTitle");
     if (!el) return;
-    el.textContent = t || "";
-    el.hidden = !t;
+    el.textContent = t2 || "";
+    el.hidden = !t2;
   }
   function collectStores(node, out = []) {
     if (node.type === "dir") {
@@ -422,8 +458,8 @@
   }
   function snapshotText(env, file) {
     const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
-    const t = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
-    const ageH = (Date.now() - t) / 36e5;
+    const t2 = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
+    const ageH = (Date.now() - t2) / 36e5;
     return `trace as of ${at}` + (ageH > 6 ? ` \u26A0 ${Math.round(ageH)} h old: the phone has not re-sealed recently` : "");
   }
   async function showStore(storePath) {
@@ -502,7 +538,7 @@
       const st = deviceStyle(dir);
       addHopTrace(layer, pts, null, st);
       const last = pts[pts.length - 1];
-      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${fmtTs(last.dts || last.ts)}`).addTo(layer);
+      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`).addTo(layer);
     }
     overlays.set(dir, { layer, sets, pts });
     if (appMode === "murena" && !hiddenDevices.has(dir)) layer.addTo(map);
@@ -684,8 +720,8 @@
     const c = [(a[0] + b[0]) / 2 + py * h, (a[1] + b[1]) / 2 + px * h / k];
     const out = [];
     for (let i = 0; i <= n; i++) {
-      const t = i / n, u = 1 - t;
-      out.push([u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]);
+      const t2 = i / n, u = 1 - t2;
+      out.push([u * u * a[0] + 2 * u * t2 * c[0] + t2 * t2 * b[0], u * u * a[1] + 2 * u * t2 * c[1] + t2 * t2 * b[1]]);
     }
     return out;
   }
@@ -821,10 +857,10 @@
       const step = () => {
         if (!replay || !replay.playing) return;
         const speed = parseFloat($("speed").value);
-        const t = replay.traceStart + (performance.now() - replay.wallStart) * speed;
+        const t2 = replay.traceStart + (performance.now() - replay.wallStart) * speed;
         const pts = replay.pts;
         let i = 0;
-        while (i < pts.length - 1 && pts[i + 1].t < t) i++;
+        while (i < pts.length - 1 && pts[i + 1].t < t2) i++;
         if (i >= pts.length - 1) {
           replay.pos = pts.length - 1;
           replay.playing = false;
@@ -835,7 +871,7 @@
           return;
         }
         const a = pts[i], b = pts[i + 1];
-        const f = b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0;
+        const f = b.t > a.t ? Math.min(1, Math.max(0, (t2 - a.t) / (b.t - a.t))) : 0;
         replay.pos = i + f;
         $("seek").value = String(Math.floor(replay.pos));
         updateReplayLabel();
@@ -871,16 +907,19 @@
     const utc = d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return d.toLocaleString(void 0, { hour12: false }) + "  (" + utc + ")";
   }
+  function seenHtml(p) {
+    return "last seen " + fmtTs(p.dts || p.ts) + (p.fix ? "<br>position measured " + fmtTs(p.fix) : "");
+  }
   function escHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function toPtsLocal(features) {
     return (features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => {
       const raw = f.properties?.timestamp;
-      const t = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
+      const t2 = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
       const ts = typeof raw === "number" ? new Date(raw).toISOString() : String(raw || "");
       const dts = f.properties?.replaced_timestamp || ts;
-      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t };
+      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t: t2, fix: lastFixIso(f.properties) };
     }).sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
   }
   var selCircle = null;
@@ -1191,7 +1230,7 @@ ${rBlocks.join(",\n")}
     const last = pts[pts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
     updateEmptyState();
@@ -1212,8 +1251,8 @@ ${rBlocks.join(",\n")}
   function applyRange(sets) {
     if (rangeFrom == null && rangeTo == null) return sets;
     const keep = (f) => {
-      const t = ptTime(f);
-      return Number.isFinite(t) && (rangeFrom == null || t >= rangeFrom) && (rangeTo == null || t <= rangeTo);
+      const t2 = ptTime(f);
+      return Number.isFinite(t2) && (rangeFrom == null || t2 >= rangeFrom) && (rangeTo == null || t2 <= rangeTo);
     };
     return { filtered: sets.filtered.filter(keep), raw: (sets.raw || []).filter(keep) };
   }
@@ -1223,8 +1262,8 @@ ${rBlocks.join(",\n")}
   };
   function lastTraceTime() {
     const f = lastSets && lastSets.filtered;
-    const t = f && f.length ? Math.max(...f.map(ptTime).filter(Number.isFinite)) : NaN;
-    return Number.isFinite(t) ? t : null;
+    const t2 = f && f.length ? Math.max(...f.map(ptTime).filter(Number.isFinite)) : NaN;
+    return Number.isFinite(t2) ? t2 : null;
   }
   function setRange(from, to) {
     rangeFrom = from;
@@ -1251,12 +1290,12 @@ ${rBlocks.join(",\n")}
     setRange(rangeFrom, v ? new Date(v).getTime() : null);
   };
   $("range1h").onclick = () => {
-    const t = lastTraceTime();
-    if (t != null) setRange(t - 36e5, null);
+    const t2 = lastTraceTime();
+    if (t2 != null) setRange(t2 - 36e5, null);
   };
   $("range24h").onclick = () => {
-    const t = lastTraceTime();
-    if (t != null) setRange(t - 864e5, null);
+    const t2 = lastTraceTime();
+    if (t2 != null) setRange(t2 - 864e5, null);
   };
   $("rangeAll").onclick = () => setRange(null, null);
   function drawTraceSets(allSets) {
@@ -1303,7 +1342,7 @@ ${rBlocks.join(",\n")}
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-      marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+      marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
       if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
@@ -1574,7 +1613,7 @@ ${rBlocks.join(",\n")}
     }
     lastPhases = phases;
     const evBackup = backups[$("backupSelect")?.value];
-    const evTimes = (evBackup?.events || []).map((e) => Date.parse(e.t || e.timestamp || e.time || e.date || "") || 0).filter((t) => t > 0);
+    const evTimes = (evBackup?.events || []).map((e) => Date.parse(e.t || e.timestamp || e.time || e.date || "") || 0).filter((t2) => t2 > 0);
     const catStats = {};
     const catPush = (cat, stA, stS, stI) => {
       const c = catStats[cat] = catStats[cat] || { acc: [], speed: [], si: [] };
@@ -1591,7 +1630,7 @@ ${rBlocks.join(",\n")}
       const stD = statsOf(dts), stA = statsOf(accs), stS = statsOf(speeds), stI = statsOf(sis);
       catPush(ph.cat, stA, stS, stI);
       const t0 = ph.rows[0].p.t, t1 = ph.rows[ph.rows.length - 1].p.t;
-      const ev = evTimes.filter((t) => t >= t0 && t <= t1).length;
+      const ev = evTimes.filter((t2) => t2 >= t0 && t2 <= t1).length;
       const meta = PHASE_CAT[ph.cat] || { icon: "\u2753", label: escHtml(ph.cat), cls: "" };
       const period = `${new Date(t0).toLocaleString(void 0, { hour12: false })} \u2192 ${new Date(t1).toLocaleTimeString(void 0, { hour12: false })}`;
       let distTxt = "";
@@ -1790,8 +1829,8 @@ ${rBlocks.join(",\n")}
     const events = j.events || [];
     const evByType = {};
     for (const e of events) {
-      const t = e.type || e.event || "unknown";
-      evByType[t] = (evByType[t] || 0) + 1;
+      const t2 = e.type || e.event || "unknown";
+      evByType[t2] = (evByType[t2] || 0) + 1;
     }
     const sensorNames = (j.sensors?.names || []).map((s) => String(s).toLowerCase());
     const hasAccel = sensorNames.some((s) => s.includes("accelerometer") || s.includes("acceleration"));
@@ -1870,29 +1909,29 @@ ${rBlocks.join(",\n")}
       pairing_completed: "info only \u2014 no trigger",
       heartbeat: "no GPS fix \u2014 re-publish of the kept position only"
     };
-    const trigFor = (t, et, pts) => {
-      if (t === "significant_motion" && et > 0) {
+    const trigFor = (t2, et, pts) => {
+      if (t2 === "significant_motion" && et > 0) {
         const after = pts.filter((p) => p.t > et);
         if (after.length) return "motion cycle ran \u2014 GPS point recorded after the event";
         const before = pts.filter((p) => p.t <= et).pop();
         if (before) return `debounced \u2014 a cycle ran ${Math.round((et - before.t) / 1e3)} s before, no GPS point after`;
         return "no GPS point recorded (debounced or fix failed)";
       }
-      if ((t === "alarm_wake" || t === "manual_refresh") && et > 0) {
+      if ((t2 === "alarm_wake" || t2 === "manual_refresh") && et > 0) {
         return pts.some((p) => p.t > et) ? "GPS refresh \u2014 point recorded after the event" : "no GPS point recorded after the event";
       }
-      return EV_TRIGGERS[t] || Object.entries(EV_TRIGGERS).find(([k]) => t.includes(k))?.[1] || "\u2014";
+      return EV_TRIGGERS[t2] || Object.entries(EV_TRIGGERS).find(([k]) => t2.includes(k))?.[1] || "\u2014";
     };
     const rawPts = (j.traceRaw || []).map((f) => ({ t: Date.parse(f.properties?.timestamp || "") || 0, ts: f.properties?.timestamp || "", acc: f.properties?.accuracy_m, mv: f.properties?.movement })).filter((p) => p.t > 0).sort((a2, b) => a2.t - b.t);
-    const assocPts = (t) => rawPts.filter((p) => p.t >= t - 6e4 && p.t <= t + 3e5);
+    const assocPts = (t2) => rawPts.filter((p) => p.t >= t2 - 6e4 && p.t <= t2 + 3e5);
     const fmtPt = (p) => `${new Date(p.t).toLocaleTimeString(void 0, { hour12: false })}` + (p.acc != null ? ` \xB1${Math.round(p.acc)}m` : "") + (p.mv ? ` ${PHASE_CAT[p.mv]?.icon || ""}` : "");
     const evRows = (j.events || []).slice().sort((x, y) => String(x.ts || x.timestamp || "").localeCompare(String(y.ts || y.timestamp || ""))).map((e) => {
-      const t = e.type || e.event || "unknown";
-      const icon = Object.entries(EV_ICON).find(([k]) => t.includes(k))?.[1] || "\u2022";
+      const t2 = e.type || e.event || "unknown";
+      const icon = Object.entries(EV_ICON).find(([k]) => t2.includes(k))?.[1] || "\u2022";
       const et = Date.parse(e.ts || e.timestamp || "") || 0;
       const pts = et > 0 ? assocPts(et) : [];
       const ptsTxt = pts.length ? `${pts.length} pt(s): ` + pts.slice(0, 3).map(fmtPt).join(" \xB7 ") + (pts.length > 3 ? " \u2026" : "") : rawPts.length ? "\u2014" : "no trace in backup";
-      return `<tr><td style="white-space:nowrap">${escHtml(fmtTs(e.ts || e.timestamp || ""))}</td><td>${icon} <b>${escHtml(t)}</b></td><td>${escHtml(trigFor(t, et, pts))}</td><td>${escHtml(e.detail || "")}</td><td>${escHtml(ptsTxt)}</td></tr>`;
+      return `<tr><td style="white-space:nowrap">${escHtml(fmtTs(e.ts || e.timestamp || ""))}</td><td>${icon} <b>${escHtml(t2)}</b></td><td>${escHtml(trigFor(t2, et, pts))}</td><td>${escHtml(e.detail || "")}</td><td>${escHtml(ptsTxt)}</td></tr>`;
     }).join("");
     rv.innerHTML = `
     <h2>\u{1F4CB} Backup analysis \u2014 ${escHtml(name)}</h2>
@@ -1908,7 +1947,7 @@ ${rBlocks.join(",\n")}
       ${kv("Fix providers", provStr)}
       ${kv("Reused last-known", `${a.reused.count} (avg age ${Math.round(avgReuse)} s, max ${a.reused.maxAge} s)`)}
       ${kv("Offline cycles / daemon / errors", `${a.offline} / ${a.daemon} / ${a.errors}`)}
-      ${kv("Events", `${a.eventCount} (${Object.entries(a.evByType).map(([t, c]) => `${t}\xD7${c}`).join(", ") || "none"})`)}
+      ${kv("Events", `${a.eventCount} (${Object.entries(a.evByType).map(([t2, c]) => `${t2}\xD7${c}`).join(", ") || "none"})`)}
     </div></div>
     <div class="card"><h3>Events \u2014 date &amp; type (${a.eventCount})</h3>
       <div class="ev-scroll"><table class="cmp">
@@ -2232,7 +2271,7 @@ ${rBlocks.join(",\n")}
     const el = $("pairExpiry");
     if (!el || pr.phase !== "wait-resp") return;
     const left = Math.max(0, pr.sess.exp - Math.floor(Date.now() / 1e3));
-    el.textContent = `This code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    el.textContent = t("pair.countdown", { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` });
   }
   function renderSasStep(pr) {
     $("pairModalBody").innerHTML = `
@@ -2295,7 +2334,7 @@ ${rBlocks.join(",\n")}
   async function pollResponse(pr) {
     updateQrCountdown(pr);
     if (Date.now() / 1e3 > pr.sess.exp) {
-      throw new Error("The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
+      throw new Error(t("pair.err.expired"));
     }
     let r;
     try {
@@ -2309,7 +2348,7 @@ ${rBlocks.join(",\n")}
     try {
       resp = JSON.parse(text);
     } catch (e) {
-      throw new Error("Pairing failed: unreadable answer from the phone. Try again.");
+      throw new Error(t("pair.err.unreadable"));
     }
     const opened = await openResponse(pr.sess, resp);
     if (pairing !== pr) {
@@ -2328,7 +2367,7 @@ ${rBlocks.join(",\n")}
   }
   async function pollSealed(pr) {
     if (Date.now() > pr.sealDeadline) {
-      throw new Error("The phone did not publish the trace for this desktop within 10 minutes. On the phone, tap \u201CMatches\u201D when both codes are equal, and check that it is online. Then try again.");
+      throw new Error(t("pair.err.sealTimeout", { minutes: SEAL_WAIT_MS / 6e4 }));
     }
     let tree;
     try {
