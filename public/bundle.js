@@ -244,6 +244,35 @@
     return { p, sas, passphrase: passphraseOf(p) };
   }
 
+  // src/last-fix.mjs
+  function lastFixIso(props) {
+    const v = props && props.last_fix_ts;
+    if (v === void 0 || v === null || v === "") return "";
+    const d = new Date(typeof v === "number" ? v : String(v));
+    return isNaN(d) ? "" : d.toISOString();
+  }
+
+  // src/phase-accuracy.mjs
+  function median(arr) {
+    const a = arr.filter((v) => typeof v === "number" && isFinite(v)).sort((x, y) => x - y);
+    if (!a.length) return null;
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  }
+  function accuracyByCategory(phases) {
+    const out = {};
+    const meds = {}, pool = {};
+    for (const ph of phases) {
+      const m = median(ph.accs);
+      if (m === null) continue;
+      (meds[ph.cat] = meds[ph.cat] || []).push(m);
+      (pool[ph.cat] = pool[ph.cat] || []).push(...ph.accs.filter((v) => typeof v === "number" && isFinite(v)));
+    }
+    for (const cat of Object.keys(meds)) {
+      out[cat] = { phases: meds[cat].length, medianOfMedians: median(meds[cat]), pooled: median(pool[cat]), min: Math.min(...meds[cat]), max: Math.max(...meds[cat]) };
+    }
+    return out;
+  }
+
   // src/main.js
   var $ = (id) => document.getElementById(id);
   var map = L.map("map").setView([48.8566, 2.3522], 5);
@@ -502,7 +531,7 @@
       const st = deviceStyle(dir);
       addHopTrace(layer, pts, null, st);
       const last = pts[pts.length - 1];
-      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${fmtTs(last.dts || last.ts)}`).addTo(layer);
+      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`).addTo(layer);
     }
     overlays.set(dir, { layer, sets, pts });
     if (appMode === "murena" && !hiddenDevices.has(dir)) layer.addTo(map);
@@ -871,6 +900,9 @@
     const utc = d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return d.toLocaleString(void 0, { hour12: false }) + "  (" + utc + ")";
   }
+  function seenHtml(p) {
+    return "last seen " + fmtTs(p.dts || p.ts) + (p.fix ? "<br>position measured " + fmtTs(p.fix) : "");
+  }
   function escHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
@@ -880,7 +912,7 @@
       const t = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
       const ts = typeof raw === "number" ? new Date(raw).toISOString() : String(raw || "");
       const dts = f.properties?.replaced_timestamp || ts;
-      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t };
+      return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t, fix: lastFixIso(f.properties) };
     }).sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
   }
   var selCircle = null;
@@ -1191,7 +1223,7 @@ ${rBlocks.join(",\n")}
     const last = pts[pts.length - 1];
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-    marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
     updateEmptyState();
@@ -1303,7 +1335,7 @@ ${rBlocks.join(",\n")}
       const last = filteredPts[filteredPts.length - 1];
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-      marker.bindPopup(`<b>Current position</b><br>${fmtTs(last.dts || last.ts)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+      marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
       if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
@@ -1486,9 +1518,9 @@ ${rBlocks.join(",\n")}
     if (!a.length) return null;
     const mean = a.reduce((s2, v) => s2 + v, 0) / a.length;
     const s = [...a].sort((x, y) => x - y);
-    const median = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+    const median2 = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
     const sd = Math.sqrt(a.reduce((s2, v) => s2 + (v - mean) ** 2, 0) / a.length);
-    return { mean, median, sd };
+    return { mean, median: median2, sd };
   }
   var fmtSec = (s) => s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
   var fmtStat = (st, unit) => st ? `${st.mean.toFixed(1)} / ${st.median.toFixed(1)} / ${st.sd.toFixed(1)} ${unit}` : "\u2014";
@@ -1621,11 +1653,12 @@ ${rBlocks.join(",\n")}
       </div>
     </div>`;
     }).join("");
+    const accByCat = accuracyByCategory(phases.map((ph) => ({ cat: ph.cat, accs: ph.rows.map((r) => r.acc) })));
     const catRows = ["vehicle", "walking", "stopped", "unknown"].filter((cat) => phases.some((ph) => ph.cat === cat)).map((cat) => {
       const s = catStats[cat] || { acc: [], speed: [], si: [] };
       const mA = statsOf(s.acc), mS = statsOf(s.speed), mI = statsOf(s.si);
       const meta = PHASE_CAT[cat];
-      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
+      return `<tr class="${meta.cls}"><td>${meta.icon} ${meta.label}</td><td>${s.acc.length}</td><td>${mA ? mA.median.toFixed(1) + " m" : "\u2014"}</td><td>${accByCat[cat] ? accByCat[cat].pooled.toFixed(1) + " m (phases " + accByCat[cat].min.toFixed(1) + "\u2013" + accByCat[cat].max.toFixed(1) + " m)" : "\u2014"}</td><td>${mS ? (mS.median * 3.6).toFixed(1) + " km/h" : "\u2014"}</td><td>${mI ? mI.median.toFixed(0) + " s" : "\u2014"}</td></tr>`;
     }).join("");
     const withAcc = Object.entries(catStats).filter(([, v]) => v.acc.length);
     const corr = withAcc.length >= 2 ? (() => {
@@ -1636,7 +1669,7 @@ ${rBlocks.join(",\n")}
     <h2>\u{1F9ED} Phase analysis \u2014 ${traceLabel}</h2>
     <p class="hint">${pts.length} point(s) of the ${viewMode} trace \u2192 ${phases.length} phase(s), chronological. Motion type read from each point's <code>movement</code> property published by the app (stopped / walking / vehicle, decided on the phone with hysteresis); points without it inherit the previous phase's motion; consecutive points with the same motion type form a phase.</p>
     <div class="card"><h3>Medians per motion type (median of phase medians)</h3>
-      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
+      <table class="cmp"><tr><th>Motion type</th><th>Phases</th><th>median accuracy (of phases)</th><th>median accuracy (all points; phase range)</th><th>median speed</th><th>median sampling interval (s)</th></tr>${catRows}</table>
       <p>${corr}</p>
     </div>
     <div class="timeline">${steps}</div>`;
@@ -2292,10 +2325,24 @@ ${rBlocks.join(",\n")}
       pr.busy = false;
     }
   }
+  function noteServerClock(pr, r) {
+    const t = Date.parse(r.headers.get("X-Dav-Date") || "");
+    if (!isNaN(t)) pr.skewMs = Date.now() - t;
+  }
+  function clockSkewHint(skewMs) {
+    if (typeof skewMs !== "number" || Math.abs(skewMs) < 6e4) return "";
+    const min = Math.round(Math.abs(skewMs) / 6e4);
+    return `This computer's clock is about ${min} min ${skewMs > 0 ? "ahead of" : "behind"} the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.`;
+  }
   async function pollResponse(pr) {
     updateQrCountdown(pr);
     if (Date.now() / 1e3 > pr.sess.exp) {
-      throw new Error("The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
+      try {
+        noteServerClock(pr, await apiFetch("/api/webdav/file?path=" + encodeURIComponent(pr.respPath)));
+      } catch (e) {
+      }
+      const skew = clockSkewHint(pr.skewMs);
+      throw new Error((skew ? skew + " " : "") + "The QR code expired before the phone answered. On the phone, open HopMap \u2192 Settings \u2192 \u201CPair a desktop app\u2026\u201D, check that it is signed in to the same Murena account, then try again.");
     }
     let r;
     try {
@@ -2303,6 +2350,7 @@ ${rBlocks.join(",\n")}
     } catch (e) {
       return;
     }
+    noteServerClock(pr, r);
     if (pairing !== pr || !r.ok) return;
     const text = await r.text();
     let resp;

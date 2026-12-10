@@ -6,3 +6,6 @@ dist/
 *.swp
 hopmap-viewer.bat
 AGENTS.md
+
+# Owner checklist (local only)
+checklist.md

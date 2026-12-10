@@ -118,7 +118,7 @@ If your system Node is older, run a test with Electron's own Node, which needs n
 ## Release builds
 
 ```bash
-npm run dist           # installers in release/ (AppImage/deb, NSIS, dmg)
+npm run dist           # installers in release/ (AppImage, NSIS, dmg)
 npm run dist:publish   # same + upload as a draft GitHub Release (needs GH_TOKEN)
 ```
 
