@@ -53,86 +53,6 @@
     throw new Error("Unknown sealed content (no trace)");
   }
 
-  // src/x25519.mjs
-  var P = (1n << 255n) - 19n;
-  var A24 = 121665n;
-  function leToInt(b) {
-    let v = 0n;
-    for (let i = 31; i >= 0; i--) v = v << 8n | BigInt(b[i]);
-    return v;
-  }
-  function intToLe(v) {
-    const out = new Uint8Array(32);
-    for (let i = 0; i < 32; i++) {
-      out[i] = Number(v & 255n);
-      v >>= 8n;
-    }
-    return out;
-  }
-  function modPow(base, exp, m) {
-    let result = 1n, b = base % m, e = exp;
-    while (e > 0n) {
-      if (e & 1n) result = result * b % m;
-      b = b * b % m;
-      e >>= 1n;
-    }
-    return result;
-  }
-  function cswap(swap, a, b) {
-    const mask = 0n - swap;
-    const t = (a ^ b) & mask;
-    return [a ^ t, b ^ t];
-  }
-  function ladder(kBytes, uBytes) {
-    if (kBytes.length !== 32 || uBytes.length !== 32) throw new Error("X25519: keys must be 32 bytes");
-    const k = new Uint8Array(kBytes);
-    k[0] &= 248;
-    k[31] &= 127;
-    k[31] |= 64;
-    const kInt = leToInt(k);
-    const u = new Uint8Array(uBytes);
-    u[31] &= 127;
-    const x1 = leToInt(u) % P;
-    let x2 = 1n, z2 = 0n, x3 = x1, z3 = 1n, swap = 0n;
-    for (let t = 254; t >= 0; t--) {
-      const kt = kInt >> BigInt(t) & 1n;
-      const ns = swap ^ kt;
-      [x2, x3] = cswap(ns, x2, x3);
-      [z2, z3] = cswap(ns, z2, z3);
-      swap = kt;
-      const A = (x2 + z2) % P;
-      const AA = A * A % P;
-      const B = (x2 - z2 + P) % P;
-      const BB = B * B % P;
-      const E = (AA - BB + P) % P;
-      const C = (x3 + z3) % P;
-      const D = (x3 - z3 + P) % P;
-      const DA = D * A % P;
-      const CB = C * B % P;
-      x3 = (DA + CB) * (DA + CB) % P;
-      const diff = (DA - CB + P) % P;
-      z3 = x1 * (diff * diff % P) % P;
-      x2 = AA * BB % P;
-      z2 = E * ((AA + A24 * E % P) % P) % P;
-    }
-    [x2, x3] = cswap(swap, x2, x3);
-    [z2, z3] = cswap(swap, z2, z3);
-    return intToLe(x2 * modPow(z2, P - 2n, P) % P);
-  }
-  var BASE_POINT = (() => {
-    const b = new Uint8Array(32);
-    b[0] = 9;
-    return b;
-  })();
-  function x25519(priv, peerPub) {
-    const out = ladder(priv, peerPub);
-    if (out.every((b) => b === 0)) throw new Error("X25519: low-order public key refused");
-    return out;
-  }
-  function x25519Public(priv) {
-    return ladder(priv, BASE_POINT);
-  }
-
   // src/pairing.mjs
   var enc = new TextEncoder();
   var LABEL = enc.encode("HopMap-pair-v2");
@@ -155,6 +75,9 @@
   function b64u(b) {
     return b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
+  function unb64u(s) {
+    return unb64(String(s).replace(/-/g, "+").replace(/_/g, "/"));
+  }
   function concat(...parts) {
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let o = 0;
@@ -173,7 +96,28 @@
     }
     return out;
   }
-  function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
+  var PKCS8_X25519 = Uint8Array.from([48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 110, 4, 34, 4, 32]);
+  function importPriv(priv, subtle) {
+    if (!priv || priv.length !== 32) throw new Error("X25519: keys must be 32 bytes");
+    return subtle.importKey("pkcs8", concat(PKCS8_X25519, priv), { name: "X25519" }, true, ["deriveBits"]);
+  }
+  async function x25519Public(priv, subtle = globalThis.crypto.subtle) {
+    const jwk = await subtle.exportKey("jwk", await importPriv(priv, subtle));
+    return unb64u(jwk.x);
+  }
+  async function x25519(priv, pub, subtle = globalThis.crypto.subtle) {
+    if (!pub || pub.length !== 32) throw new Error("X25519: keys must be 32 bytes");
+    let bits;
+    try {
+      const peer = await subtle.importKey("raw", pub, { name: "X25519" }, true, []);
+      bits = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: peer }, await importPriv(priv, subtle), 256));
+    } catch (e) {
+      throw new Error("Pairing failed: low-order or invalid public key");
+    }
+    if (bits.every((b) => b === 0)) throw new Error("Pairing failed: low-order public key");
+    return bits;
+  }
+  async function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
     const rnd = (n) => cryptoImpl.getRandomValues(new Uint8Array(n));
     const sess = {
       vkPriv: vkPriv || rnd(32),
@@ -181,7 +125,7 @@
       s: s || rnd(16),
       exp: exp != null ? exp : Math.floor(nowSec != null ? nowSec : Date.now() / 1e3) + ttlSec
     };
-    sess.vk = x25519Public(sess.vkPriv);
+    sess.vk = await x25519Public(sess.vkPriv);
     sess.idHex = hex(sess.id);
     sess.qr = `${QR_PREFIX}id=${sess.idHex}&vk=${b64u(sess.vk)}&s=${b64u(sess.s)}&exp=${sess.exp}`;
     return sess;
@@ -230,7 +174,7 @@
       throw new Error("Pairing failed: malformed answer from the phone. Try again.");
     }
     const th = await transcriptHash(sess, pk, subtle);
-    const { kEnc, kSas } = await deriveKeys(x25519(sess.vkPriv, pk), sess.s, th, subtle);
+    const { kEnc, kSas } = await deriveKeys(await x25519(sess.vkPriv, pk, subtle), sess.s, th, subtle);
     const aes = await subtle.importKey("raw", kEnc, "AES-GCM", false, ["decrypt"]);
     let p;
     try {
@@ -2225,9 +2169,15 @@ ${rBlocks.join(",\n")}
      <p><span class="spinner"></span><span class="pair-wait-text">Contacting Murena and reading your workspace\u2026</span></p>
      <span id="pairModalStatus" class="status" role="status"></span>`;
   }
-  function startPairSession() {
+  var pairStartSeq = 0;
+  async function startPairSession() {
     stopPairing();
-    const sess = newSession({ ttlSec: PAIR_TTL_SEC });
+    const seq = ++pairStartSeq;
+    const sess = await newSession({ ttlSec: PAIR_TTL_SEC });
+    if (seq !== pairStartSeq) {
+      wipeSession(sess);
+      return;
+    }
     pairing = { sess, respPath: responsePath(DAV_ROOT, sess), phase: "wait-resp", timer: null, busy: false, tried: /* @__PURE__ */ new Map() };
     renderQrStep(pairing);
     pairing.timer = setInterval(pollPairing, PAIR_POLL_MS);

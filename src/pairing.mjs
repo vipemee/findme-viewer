@@ -14,7 +14,6 @@
  * and drop it when pairing ends.
  */
 
-import { x25519, x25519Public } from './x25519.mjs';
 
 const enc = new TextEncoder();
 const LABEL = enc.encode('HopMap-pair-v2');
@@ -51,6 +50,10 @@ export function b64u(b) {
   return b64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+export function unb64u(s) {
+  return unb64(String(s).replace(/-/g, '+').replace(/_/g, '/'));
+}
+
 function concat(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let o = 0;
@@ -65,13 +68,43 @@ function be64(v) {
   return out;
 }
 
+/* ---------- X25519 (native WebCrypto, raw 32-byte keys on the wire as before) ---------- */
+
+// RFC 8410 PrivateKeyInfo prefix for a raw X25519 private key.
+const PKCS8_X25519 = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20]);
+
+function importPriv(priv, subtle) {
+  if (!priv || priv.length !== 32) throw new Error('X25519: keys must be 32 bytes');
+  return subtle.importKey('pkcs8', concat(PKCS8_X25519, priv), { name: 'X25519' }, true, ['deriveBits']);
+}
+
+/** Public key (32 bytes) of a raw private key. */
+export async function x25519Public(priv, subtle = globalThis.crypto.subtle) {
+  const jwk = await subtle.exportKey('jwk', await importPriv(priv, subtle));
+  return unb64u(jwk.x);
+}
+
+/** Shared secret (32 bytes). An all-zero result (low-order peer key) is refused (§6). */
+export async function x25519(priv, pub, subtle = globalThis.crypto.subtle) {
+  if (!pub || pub.length !== 32) throw new Error('X25519: keys must be 32 bytes');
+  let bits;
+  try {
+    const peer = await subtle.importKey('raw', pub, { name: 'X25519' }, true, []);
+    bits = new Uint8Array(await subtle.deriveBits({ name: 'X25519', public: peer }, await importPriv(priv, subtle), 256));
+  } catch (e) {
+    throw new Error('Pairing failed: low-order or invalid public key');
+  }
+  if (bits.every((b) => b === 0)) throw new Error('Pairing failed: low-order public key');
+  return bits;
+}
+
 /* ---------- session ---------- */
 
 /**
  * A pairing session. Random by default; tests pass fixed values to reproduce the §13 vectors.
  * Returns { id, idHex, vkPriv, vk, s, exp, qr }.
  */
-export function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
+export async function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImpl = globalThis.crypto } = {}) {
   const rnd = (n) => cryptoImpl.getRandomValues(new Uint8Array(n));
   const sess = {
     vkPriv: vkPriv || rnd(32),
@@ -79,7 +112,7 @@ export function newSession({ nowSec, ttlSec = 600, vkPriv, id, s, exp, cryptoImp
     s: s || rnd(16),
     exp: exp != null ? exp : Math.floor((nowSec != null ? nowSec : Date.now() / 1000)) + ttlSec,
   };
-  sess.vk = x25519Public(sess.vkPriv);
+  sess.vk = await x25519Public(sess.vkPriv);
   sess.idHex = hex(sess.id);
   sess.qr = `${QR_PREFIX}id=${sess.idHex}&vk=${b64u(sess.vk)}&s=${b64u(sess.s)}&exp=${sess.exp}`;
   return sess;
@@ -144,7 +177,7 @@ export async function openResponse(sess, resp, subtle = globalThis.crypto.subtle
     throw new Error('Pairing failed: malformed answer from the phone. Try again.');
   }
   const th = await transcriptHash(sess, pk, subtle);
-  const { kEnc, kSas } = await deriveKeys(x25519(sess.vkPriv, pk), sess.s, th, subtle);
+  const { kEnc, kSas } = await deriveKeys(await x25519(sess.vkPriv, pk, subtle), sess.s, th, subtle);
   const aes = await subtle.importKey('raw', kEnc, 'AES-GCM', false, ['decrypt']);
   let p;
   try {
