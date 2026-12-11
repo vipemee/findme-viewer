@@ -70,6 +70,88 @@ export function findGaps(pts, opts = {}) {
   return gaps;
 }
 
+/** V-F10: movement the phone stored on the point after a gap (only known words are ever shown). */
+export function gapMovement(b) {
+  const m = b && b.f && b.f.properties && b.f.properties.gap_movement;
+  const s = typeof m === 'string' ? m.toLowerCase() : '';
+  return s === 'vehicle' || s === 'walking' ? s : '';
+}
+
+/**
+ * V-F1 + V-F10: hover text of a gap g (an item of findGaps) between a = pts[g.i-1] and b = pts[g.i].
+ * "No data for 13 min, vehicle, about 60 km/h average (13.2 km between #812 and #813)"; without the
+ * phone's gap_movement: "No data for 13 min (13.2 km between #812 and #813)".
+ */
+export function gapLabel(g, a, b) {
+  const km = g.distM >= 1000 ? (g.distM / 1000).toFixed(1) + ' km' : Math.round(g.distM) + ' m';
+  const mv = gapMovement(b);
+  let avg = '';
+  if (mv && g.dtMs > 0 && g.distM > 0) {
+    const kmh = Math.round(g.distM / g.dtMs * 3600);   // m/ms * 3.6e6 / 1000
+    avg = `, about ${kmh} km/h average`;
+  }
+  return `No data for ${fmtDuration(g.dtMs)}${mv ? ', ' + mv : ''}${avg} (${km} between #${a.num} and #${b.num})` +
+    (g.reason === 'speed' ? ', implausible speed' : '');
+}
+
+export const STILL_MIN_MS = 20 * 60 * 1000;   // a stay shorter than this is not collapsed
+export const STILL_MIN_RADIUS_M = 30;         // radius = max(accuracy, this) ...
+export const STILL_MAX_RADIUS_M = COARSE_ACCURACY_M; // ... never more than a coarse fix
+
+function accOf(p) {
+  const a = p && p.f && p.f.properties && p.f.properties.accuracy_m;
+  return typeof a === 'number' && a > 0 ? a : 0;
+}
+
+/**
+ * V-F5: "still here" periods in pts (sorted by time, the points that are DISPLAYED: hidden non-GPS or
+ * coarse points must be filtered out before). A period = consecutive points that all lie within
+ * max(accuracy, 30 m) (the larger accuracy of the first point and the tested one, capped at 100 m) of the
+ * first point, with no gap (findGaps rule) between them, lasting at least minMs (20 min).
+ * Returns [{ from, to (indices in pts, inclusive), count, t0, t1 (epoch ms), lat, lon (centroid), numFrom, numTo }].
+ * Greedy and linear in practice: a failed start restarts at the next point.
+ */
+export function findStillPeriods(pts, opts = {}) {
+  const minMs = opts.minMs ?? STILL_MIN_MS, minR = opts.minRadiusM ?? STILL_MIN_RADIUS_M, maxR = opts.maxRadiusM ?? STILL_MAX_RADIUS_M;
+  const gapMs = opts.gapMs ?? GAP_MAX_MS;
+  const n = pts.length, out = [];
+  let i = 0;
+  while (i < n) {
+    const a = pts[i];
+    const ka = Math.cos(a.lat * rad) * R * rad, ky = R * rad, accA = accOf(a);
+    let j = i;
+    while (j + 1 < n) {
+      const q = pts[j + 1];
+      if (q.t - pts[j].t > gapMs) break;
+      const dx = (q.lon - a.lon) * ka, dy = (q.lat - a.lat) * ky;
+      const r = Math.min(maxR, Math.max(minR, accA, accOf(q)));
+      if (dx * dx + dy * dy > r * r) break;
+      j++;
+    }
+    if (j > i && pts[j].t - a.t >= minMs) {
+      let sl = 0, so = 0;
+      for (let k = i; k <= j; k++) { sl += pts[k].lat; so += pts[k].lon; }
+      const c = j - i + 1;
+      let lo = Infinity, hi = -Infinity;
+      for (let k = i; k <= j; k++) { const v = pts[k].num; if (typeof v === 'number') { if (v < lo) lo = v; if (v > hi) hi = v; } }
+      out.push({ from: i, to: j, count: c, t0: a.t, t1: pts[j].t, lat: sl / c, lon: so / c, numFrom: lo === Infinity ? 0 : lo, numTo: hi === -Infinity ? 0 : hi });
+      i = j + 1;
+    } else i++;
+  }
+  return out;
+}
+
+/** "here from 02:10 to 06:40 (4 h 30 min)"; fmt(ms, withDate) formats a clock time (the date is added when the period spans days). */
+export function stillLabel(s, fmt) {
+  const f = fmt || ((ms, withDate) => {
+    const d = new Date(ms), p2 = (x) => String(x).padStart(2, '0');
+    return (withDate ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ` : '') + `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  });
+  const d0 = new Date(s.t0), d1 = new Date(s.t1);
+  const multi = d0.toDateString() !== d1.toDateString();
+  return `here from ${f(s.t0, multi)} to ${f(s.t1, multi)} (${fmtDuration(s.t1 - s.t0)})`;
+}
+
 /** Splits pts into runs of consecutive points that are joined by a line (gaps are the cuts). */
 export function splitAtGaps(pts, gaps) {
   const cuts = new Set(gaps.map((g) => g.i));

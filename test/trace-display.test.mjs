@@ -1,7 +1,7 @@
 import assert from 'assert';
 import {
   sortByTime, numberPoints, findGaps, splitAtGaps, pointClass, drawnPoints, currentPosition,
-  simplifyIndices, fmtDuration, distM,
+  simplifyIndices, fmtDuration, distM, gapLabel, findStillPeriods, stillLabel,
 } from '../src/trace-display.mjs';
 
 // Synthetic points only (no real data). 0.001 deg of latitude is about 111 m.
@@ -111,6 +111,106 @@ const P = (min, lat, lon, props = {}) => ({ lat, lon, t: T0 + min * 60000, f: { 
   assert.deepStrictEqual(simplifyIndices([], 10), []);
   assert.deepStrictEqual(simplifyIndices([{ lat: 1, lon: 1 }], 10), [0]);
   assert.deepStrictEqual(simplifyIndices([{ lat: 1, lon: 1 }, { lat: 1, lon: 1 }, { lat: 1, lon: 1 }], 10), [0, 2]);
+}
+
+// V-F10: gap label with the movement stored on the point after the gap
+{
+  const a = P(0, 48.0, 2.0); a.num = 811;
+  const b = P(13, 48.0, 2.0 + 0.0 , { gap_movement: 'vehicle' }); b.num = 812;
+  b.lon = 2.0 + 13000 / (111195 * Math.cos(48 * Math.PI / 180)) * 1; // about 13 km east
+  const g = findGaps([a, b])[0];
+  assert.strictEqual(g.reason, 'time');
+  const txt = gapLabel(g, a, b);
+  assert.match(txt, /^No data for 13 min, vehicle, about 60 km\/h average \(13\.0 km between #811 and #812\)$/);
+  // walking, distance and time
+  const w = P(20, 48.0, 2.0, { gap_movement: 'Walking' }); w.num = 2; w.lat = 48.0 + 1600 / 111195;
+  const g2 = findGaps([P(0, 48.0, 2.0), w])[0];
+  assert.match(gapLabel(g2, { num: 1 }, w), /^No data for 20 min, walking, about 5 km\/h average/);
+  // field absent, unknown word, wrong type: plain gap, nothing echoed
+  for (const v of [undefined, '', 'rocket<b>', 5, null]) {
+    const c = P(13, 48.0, 2.1, v === undefined ? {} : { gap_movement: v }); c.num = 3;
+    const gg = findGaps([P(0, 48.0, 2.0), c])[0];
+    const t = gapLabel(gg, { num: 2 }, c);
+    assert.ok(/^No data for 13 min \(/.test(t), t);
+    assert.ok(!/km\/h|rocket/.test(t));
+  }
+  // speed gap keeps its suffix
+  const s1 = P(0, 1, 1), s2 = P(0, 1.01, 1); s2.t += 10000; s2.num = 2; s1.num = 1;
+  const gs = findGaps([s1, s2])[0];
+  assert.strictEqual(gs.reason, 'speed');
+  assert.ok(gapLabel(gs, s1, s2).endsWith(', implausible speed'));
+}
+
+// V-F5: still-here periods
+{
+  const num = (arr) => { arr.forEach((p, i) => { p.num = i + 1; }); return arr; };
+  const stay = (from, to, step, lat, lon, props) => { const o = []; for (let m = from; m <= to; m += step) o.push(P(m, lat + (o.length % 3) * 0.00005, lon, props)); return o; };
+  // 02:10 to 06:40 at one place (4 h 30 min), a walk before and after
+  const walkIn = [P(-10, 1.0, 1.0), P(-5, 1.001, 1.0)];
+  const stayPts = stay(0, 270, 5, 1.002, 1.0);
+  const walkOut = [P(275, 1.003, 1.0), P(280, 1.004, 1.0)];
+  const all = num([...walkIn, ...stayPts, ...walkOut]);
+  const st = findStillPeriods(all);
+  assert.strictEqual(st.length, 1);
+  assert.strictEqual(st[0].from, 2);
+  assert.strictEqual(st[0].to, 2 + stayPts.length - 1);
+  assert.strictEqual(st[0].count, stayPts.length);
+  assert.strictEqual(st[0].t1 - st[0].t0, 270 * 60000);
+  assert.strictEqual(st[0].numFrom, 3);
+  assert.strictEqual(st[0].numTo, 2 + stayPts.length);
+  assert.ok(Math.abs(st[0].lat - 1.002) < 0.0002);
+  const fmt = (ms) => { const d = new Date(ms); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+  const shifted = { ...st[0], t0: Date.parse('2026-01-01T02:10:00Z'), t1: Date.parse('2026-01-01T06:40:00Z') };
+  // same local day in most zones; the formatter is injected, only the day test depends on the zone
+  assert.ok(/^here from .* to .* \(4 h 30 min\)$/.test(stillLabel(shifted, fmt)));
+  assert.strictEqual(stillLabel({ t0: new Date(2026, 0, 1, 2, 10).getTime(), t1: new Date(2026, 0, 1, 6, 40).getTime() }), 'here from 02:10 to 06:40 (4 h 30 min)');
+  assert.ok(/2026-01-01 22:30 to 2026-01-02 05:49/.test(stillLabel({ t0: new Date(2026, 0, 1, 22, 30).getTime(), t1: new Date(2026, 0, 2, 5, 49).getTime() })));
+
+  // too short (19 min) is not a still period, 20 min is
+  assert.strictEqual(findStillPeriods(num(stay(0, 19, 1, 1, 1))).length, 0);
+  assert.strictEqual(findStillPeriods(num(stay(0, 20, 1, 1, 1))).length, 1);
+  // a lone point or empty
+  assert.deepStrictEqual(findStillPeriods([]), []);
+  assert.deepStrictEqual(findStillPeriods(num([P(0, 1, 1)])), []);
+
+  // radius = max(accuracy, 30 m): 25 m away stays, 45 m away leaves with accuracy 8, joins with accuracy 50
+  const near = num([P(0, 1, 1), P(10, 1 + 25 / 111195, 1), P(20, 1, 1)]);
+  assert.strictEqual(findStillPeriods(near).length, 1);
+  const far = num([P(0, 1, 1), P(10, 1 + 45 / 111195, 1), P(20, 1, 1)]);
+  assert.strictEqual(findStillPeriods(far).length, 0);
+  const farBad = num([P(0, 1, 1), P(10, 1 + 45 / 111195, 1, { accuracy_m: 50 }), P(20, 1, 1)]);
+  assert.strictEqual(findStillPeriods(farBad).length, 1);
+  // the radius is capped at 100 m (a 500 m accuracy does not swallow a 300 m move)
+  const huge = num([P(0, 1, 1), P(10, 1 + 300 / 111195, 1, { accuracy_m: 500 }), P(20, 1, 1)]);
+  assert.strictEqual(findStillPeriods(huge).length, 0);
+
+  // a gap (more than 10 min without data) ends the period: two stays, no period across the hole
+  const withHole = num([...stay(0, 30, 5, 1, 1), ...stay(60, 90, 5, 1, 1)]);
+  const sh = findStillPeriods(withHole);
+  assert.strictEqual(sh.length, 2);
+  assert.strictEqual(sh[0].to + 1, sh[1].from);
+  // movement in the middle splits stays and keeps order
+  const two = num([...stay(0, 30, 5, 1, 1), P(31, 1.01, 1.01), ...stay(32, 70, 5, 1.02, 1.02)]);
+  const s2 = findStillPeriods(two);
+  assert.strictEqual(s2.length, 2);
+  assert.ok(s2[0].t1 < s2[1].t0);
+
+  // hidden non-GPS / coarse points are not part of the stay when the caller filters them first
+  const noisy = num([...stay(0, 30, 5, 1, 1)]);
+  noisy.splice(3, 0, P(12, 1.01, 1.01, { provider: 'network', accuracy_m: 50 }));
+  noisy.forEach((p, i) => { p.num = i + 1; });
+  assert.strictEqual(findStillPeriods(noisy).length, 0);               // unfiltered: the network jump breaks it
+  const shown = drawnPoints(noisy, false);
+  assert.strictEqual(shown.length, noisy.length - 1);
+  const sn = findStillPeriods(shown);
+  assert.strictEqual(sn.length, 1);
+  assert.strictEqual(sn[0].count, shown.length);
+  assert.ok(shown.every((p) => p.num !== 4));                          // numbers keep the hole where the hidden point was
+  assert.ok(sn[0].numTo - sn[0].numFrom + 1 > sn[0].count);
+
+  // missing accuracy is fine (30 m radius)
+  const noAcc = num(stay(0, 30, 5, 1, 1)); noAcc.forEach((p) => { delete p.f.properties.accuracy_m; });
+  assert.strictEqual(findStillPeriods(noAcc).length, 1);
 }
 
 console.log('trace-display test OK');

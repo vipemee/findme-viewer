@@ -6,6 +6,9 @@ Per-release novelties, by category. Newest first.
 
 ### Fixes
 
+- Long stays are one marker, not a pile of pads (V-F5): when consecutive points stay within max(accuracy, 30 m) of each other for at least 20 minutes (and with no hole in the data), the map draws a single larger marker with "here from 02:10 to 06:40 (4 h 30 min)" on hover; its popup also gives the number of points and their #numbers. The dotted line no longer scribbles inside the stay. Point numbers are unchanged
+- Gaps say how you moved (V-F10): when the phone stored `gap_movement` (vehicle or walking) on the point after a hole, the grey gap line reads "No data for 13 min, vehicle, about 60 km/h average (13.0 km between #811 and #812)", the average speed being computed from distance and time; without the field the plain text stays
+
 - The viewer opens traces from the new phone build, which no longer uploads its raw measurements (V-F8): before, the sealed copy was refused ("Unknown sealed content (no trace)"). The Raw button now says "Raw measurements stay on the phone" and the status line "raw stays on the phone". Old copies with raw still work
 - An old viewer copy is no longer reported as a stale phone too early (V-F8): the phone uploads at most once per slot and not at all when nothing is new. The warning appears after 6 h (26 h when the copy is a daily base without deltas), never before 30 minutes, and says the phone "may simply be idle or offline"
 

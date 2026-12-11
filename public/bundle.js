@@ -246,19 +246,74 @@
     }
     return gaps;
   }
-  function splitAtGaps(pts, gaps) {
-    const cuts = new Set(gaps.map((g) => g.i));
-    const runs = [];
-    let cur = [];
-    pts.forEach((p, i) => {
-      if (cuts.has(i) && cur.length) {
-        runs.push(cur);
-        cur = [];
+  function gapMovement(b) {
+    const m = b && b.f && b.f.properties && b.f.properties.gap_movement;
+    const s = typeof m === "string" ? m.toLowerCase() : "";
+    return s === "vehicle" || s === "walking" ? s : "";
+  }
+  function gapLabel(g, a, b) {
+    const km = g.distM >= 1e3 ? (g.distM / 1e3).toFixed(1) + " km" : Math.round(g.distM) + " m";
+    const mv = gapMovement(b);
+    let avg = "";
+    if (mv && g.dtMs > 0 && g.distM > 0) {
+      const kmh = Math.round(g.distM / g.dtMs * 3600);
+      avg = `, about ${kmh} km/h average`;
+    }
+    return `No data for ${fmtDuration(g.dtMs)}${mv ? ", " + mv : ""}${avg} (${km} between #${a.num} and #${b.num})` + (g.reason === "speed" ? ", implausible speed" : "");
+  }
+  var STILL_MIN_MS = 20 * 60 * 1e3;
+  var STILL_MIN_RADIUS_M = 30;
+  var STILL_MAX_RADIUS_M = COARSE_ACCURACY_M;
+  function accOf(p) {
+    const a = p && p.f && p.f.properties && p.f.properties.accuracy_m;
+    return typeof a === "number" && a > 0 ? a : 0;
+  }
+  function findStillPeriods(pts, opts = {}) {
+    const minMs = opts.minMs ?? STILL_MIN_MS, minR = opts.minRadiusM ?? STILL_MIN_RADIUS_M, maxR = opts.maxRadiusM ?? STILL_MAX_RADIUS_M;
+    const gapMs = opts.gapMs ?? GAP_MAX_MS;
+    const n = pts.length, out = [];
+    let i = 0;
+    while (i < n) {
+      const a = pts[i];
+      const ka = Math.cos(a.lat * rad) * R * rad, ky = R * rad, accA = accOf(a);
+      let j = i;
+      while (j + 1 < n) {
+        const q = pts[j + 1];
+        if (q.t - pts[j].t > gapMs) break;
+        const dx = (q.lon - a.lon) * ka, dy = (q.lat - a.lat) * ky;
+        const r = Math.min(maxR, Math.max(minR, accA, accOf(q)));
+        if (dx * dx + dy * dy > r * r) break;
+        j++;
       }
-      cur.push(p);
+      if (j > i && pts[j].t - a.t >= minMs) {
+        let sl = 0, so = 0;
+        for (let k = i; k <= j; k++) {
+          sl += pts[k].lat;
+          so += pts[k].lon;
+        }
+        const c = j - i + 1;
+        let lo = Infinity, hi = -Infinity;
+        for (let k = i; k <= j; k++) {
+          const v = pts[k].num;
+          if (typeof v === "number") {
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+          }
+        }
+        out.push({ from: i, to: j, count: c, t0: a.t, t1: pts[j].t, lat: sl / c, lon: so / c, numFrom: lo === Infinity ? 0 : lo, numTo: hi === -Infinity ? 0 : hi });
+        i = j + 1;
+      } else i++;
+    }
+    return out;
+  }
+  function stillLabel(s, fmt) {
+    const f = fmt || ((ms, withDate) => {
+      const d = new Date(ms), p2 = (x) => String(x).padStart(2, "0");
+      return (withDate ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ` : "") + `${p2(d.getHours())}:${p2(d.getMinutes())}`;
     });
-    if (cur.length) runs.push(cur);
-    return runs;
+    const d0 = new Date(s.t0), d1 = new Date(s.t1);
+    const multi = d0.toDateString() !== d1.toDateString();
+    return `here from ${f(s.t0, multi)} to ${f(s.t1, multi)} (${fmtDuration(s.t1 - s.t0)})`;
   }
   function fmtDuration(ms) {
     const s = Math.round(ms / 1e3);
@@ -426,16 +481,41 @@
     const motions = o.byMotion ? motionsOf(pts) : null;
     const idxOf = new Map(pts.map((p, i) => [p, i]));
     const gaps = findGaps(pts);
-    const runs = splitAtGaps(pts, gaps);
+    const stills = o.still === false ? [] : findStillPeriods(pts);
+    const hidePad = /* @__PURE__ */ new Set();
+    const cutBefore = new Set(gaps.map((g) => g.i));
+    const skipInside = /* @__PURE__ */ new Set();
+    stills.forEach((s) => {
+      for (let k = s.from; k <= s.to; k++) hidePad.add(pts[k]);
+      for (let k = s.from + 1; k < s.to; k++) skipInside.add(pts[k]);
+      cutBefore.add(s.to);
+    });
+    const runs = [];
+    {
+      let cur = [];
+      for (let i = 0; i < n; i++) {
+        if (skipInside.has(pts[i])) continue;
+        if (cutBefore.has(i) && cur.length) {
+          runs.push(cur);
+          cur = [];
+        }
+        cur.push(pts[i]);
+      }
+      if (cur.length) runs.push(cur);
+    }
     const dyn = L2.layerGroup().addTo(layer);
     const stat = { vertices: 0, pads: 0, lines: 0 };
     gaps.forEach((g) => {
       const a = pts[g.i - 1], b = pts[g.i];
       const ll = [[a.lat, a.lon], [b.lat, b.lon]];
-      const km = g.distM >= 1e3 ? (g.distM / 1e3).toFixed(1) + " km" : Math.round(g.distM) + " m";
-      const text = `No data for ${fmtDuration(g.dtMs)} (${km} between #${a.num} and #${b.num})` + (g.reason === "speed" ? ", implausible speed" : "");
+      const text = gapLabel(g, a, b);
       L2.polyline(ll, { color: "#6b7280", weight: 2, opacity: 0.6, dashArray: "10 8", interactive: false }).addTo(layer);
       L2.polyline(ll, { color: "#6b7280", weight: 14, opacity: 0 }).bindTooltip(text, { sticky: true }).addTo(layer);
+    });
+    stills.forEach((s) => {
+      const label = stillLabel(s, o.fmtTime);
+      const detail = `${s.count} points` + (s.numFrom ? ` (#${s.numFrom} to #${s.numTo})` : "");
+      L2.circleMarker([s.lat, s.lon], { radius: 10, color: style.stroke, weight: 3, fillColor: style.pad, fillOpacity: 0.9, opacity: 1 }).bindTooltip(`${label}<br>${detail}`, { direction: "top", offset: [0, -8] }).bindPopup(`<b>${label}</b><br>${detail}`).addTo(layer);
     });
     function lineStyle(motion, b) {
       return {
@@ -482,7 +562,9 @@
       stat.lines = 0;
       if (n <= STATIC_MAX_POINTS) {
         runs.forEach((r) => drawLines(r, 10));
-        pts.forEach(drawPad);
+        pts.forEach((p) => {
+          if (!hidePad.has(p)) drawPad(p);
+        });
         return;
       }
       const detail = map2.getZoom() >= DETAIL_ZOOM;
@@ -501,7 +583,7 @@
             drawLines(part.slice(), detail ? 6 : 4);
             part.length = 0;
           }
-          if (vis[k]) shown.push(use[k]);
+          if (vis[k] && !hidePad.has(use[k])) shown.push(use[k]);
         }
         if (part.length) drawLines(part, detail ? 6 : 4);
       });
@@ -524,7 +606,7 @@
       });
     }
     if (n <= STATIC_MAX_POINTS || map2.hasLayer(layer)) render();
-    return { gaps, update: render, stats: () => ({ ...stat, n, gaps: gaps.length }) };
+    return { gaps, stills, update: render, stats: () => ({ ...stat, n, gaps: gaps.length, stills: stills.length }) };
   }
 
   // src/phase-accuracy.mjs
