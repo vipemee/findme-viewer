@@ -37,7 +37,8 @@ const P = (min, lat, lon, props = {}) => ({ lat, lon, t: T0 + min * 60000, f: { 
   assert.deepStrictEqual(runs.map((r) => r.length), [2, 2]);
   // exactly 10 min is NOT a gap, 10 min + 1 s is
   assert.strictEqual(findGaps([P(0, 1, 1), P(10, 1, 1)]).length, 0);
-  assert.strictEqual(findGaps([{ ...P(0, 1, 1) }, { ...P(10, 1, 1), t: T0 + 600001 }]).length, 1);
+  assert.strictEqual(findGaps([{ ...P(0, 1, 1) }, { ...P(10, 1.002, 1), t: T0 + 600001 }]).length, 1); // 220 m away: displaced
+  assert.strictEqual(findGaps([{ ...P(0, 1, 1) }, { ...P(10, 1, 1), t: T0 + 600001 }]).length, 0); // same place: not a gap
   // implausible speed within 10 min: 5 km in 30 s (167 m/s)
   const jump = [P(0, 1, 1), { ...P(0, 1.045, 1), t: T0 + 30000 }];
   const gj = findGaps(jump);
@@ -184,11 +185,9 @@ const P = (min, lat, lon, props = {}) => ({ lat, lon, t: T0 + min * 60000, f: { 
   const huge = num([P(0, 1, 1), P(10, 1 + 300 / 111195, 1, { accuracy_m: 500 }), P(20, 1, 1)]);
   assert.strictEqual(findStillPeriods(huge).length, 0);
 
-  // a gap (more than 10 min without data) ends the period: two stays, no period across the hole
+  // a 30 min same-place hole no longer splits the stay (phone records rarely while stopped)
   const withHole = num([...stay(0, 30, 5, 1, 1), ...stay(60, 90, 5, 1, 1)]);
-  const sh = findStillPeriods(withHole);
-  assert.strictEqual(sh.length, 2);
-  assert.strictEqual(sh[0].to + 1, sh[1].from);
+  assert.strictEqual(findStillPeriods(withHole).length, 1);
   // movement in the middle splits stays and keeps order
   const two = num([...stay(0, 30, 5, 1, 1), P(31, 1.01, 1.01), ...stay(32, 70, 5, 1.02, 1.02)]);
   const s2 = findStillPeriods(two);
@@ -207,6 +206,30 @@ const P = (min, lat, lon, props = {}) => ({ lat, lon, t: T0 + min * 60000, f: { 
   assert.strictEqual(sn[0].count, shown.length);
   assert.ok(shown.every((p) => p.num !== 4));                          // numbers keep the hole where the hidden point was
   assert.ok(sn[0].numTo - sn[0].numFrom + 1 > sn[0].count);
+
+  // phone stopped: points 15 min and 30 min apart at the same place are ONE stay and no gap line
+  for (const step of [15, 30]) {
+    const sp = num(stay(0, step * 8, step, 1, 1));
+    assert.strictEqual(findGaps(sp).length, 0);
+    const r = findStillPeriods(sp);
+    assert.strictEqual(r.length, 1);
+    assert.strictEqual(r[0].count, sp.length);
+  }
+  // same-place hole: 2 h keeps the stay and is no gap; 5 h is no gap but splits the stay (two markers); 13 h is a gap
+  const hole = (h) => num([...stay(0, 30, 10, 1, 1), ...stay(30 + h * 60, 60 + h * 60, 10, 1, 1)]);
+  assert.strictEqual(findGaps(hole(2)).length, 0);
+  assert.strictEqual(findStillPeriods(hole(2)).length, 1);
+  assert.strictEqual(findGaps(hole(5)).length, 0);
+  assert.strictEqual(findStillPeriods(hole(5)).length, 2);
+  assert.strictEqual(findGaps(hole(13)).length, 1);
+  assert.strictEqual(findStillPeriods(hole(13)).length, 2);
+  // a hole WITH displacement stays a gap (and never joins a stay): 300 m away after 20 min, or accuracy-sized jitter below 100 m is not
+  const disp = num([...stay(0, 30, 10, 1, 1), ...stay(50, 80, 10, 1.003, 1)]);
+  assert.strictEqual(findGaps(disp).length, 1);
+  assert.strictEqual(findStillPeriods(disp).length, 2);
+  assert.strictEqual(findGaps([P(0, 1, 1), P(30, 1 + 80 / 111195, 1)]).length, 0);
+  assert.strictEqual(findGaps([P(0, 1, 1), P(30, 1 + 120 / 111195, 1)]).length, 1);
+  assert.strictEqual(findGaps([P(0, 1, 1), P(30, 1 + 120 / 111195, 1, { accuracy_m: 150 })]).length, 0);
 
   // missing accuracy is fine (30 m radius)
   const noAcc = num(stay(0, 30, 5, 1, 1)); noAcc.forEach((p) => { delete p.f.properties.accuracy_m; });

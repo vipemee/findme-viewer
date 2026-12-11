@@ -199,6 +199,9 @@
 
   // src/trace-display.mjs
   var GAP_MAX_MS = 10 * 60 * 1e3;
+  var GAP_SAME_PLACE_MIN_M = 100;
+  var GAP_SAME_PLACE_MAX_MS = 12 * 3600 * 1e3;
+  var STILL_MAX_HOLE_MS = 3 * 3600 * 1e3;
   var GAP_MAX_SPEED_MPS = 55;
   var GAP_MIN_DIST_M = 200;
   var COARSE_ACCURACY_M = 100;
@@ -237,12 +240,15 @@
   }
   function findGaps(pts, opts = {}) {
     const maxMs = opts.maxMs ?? GAP_MAX_MS, maxSpeed = opts.maxSpeedMps ?? GAP_MAX_SPEED_MPS, minDist = opts.minDistM ?? GAP_MIN_DIST_M;
+    const sp = opts.samePlaceM ?? GAP_SAME_PLACE_MIN_M, longMs = opts.samePlaceMaxMs ?? GAP_SAME_PLACE_MAX_MS;
     const gaps = [];
     for (let i = 1; i < pts.length; i++) {
       const dt = pts[i].t - pts[i - 1].t;
       const d = distM(pts[i - 1], pts[i]);
-      if (dt > maxMs) gaps.push({ i, dtMs: dt, distM: d, reason: "time" });
-      else if (d > minDist && d / Math.max(dt, 1e3) * 1e3 > maxSpeed) gaps.push({ i, dtMs: dt, distM: d, reason: "speed" });
+      if (dt > maxMs) {
+        const same = d <= Math.max(accOf(pts[i - 1]), accOf(pts[i]), sp);
+        if (!same || dt > longMs) gaps.push({ i, dtMs: dt, distM: d, reason: "time" });
+      } else if (d > minDist && d / Math.max(dt, 1e3) * 1e3 > maxSpeed) gaps.push({ i, dtMs: dt, distM: d, reason: "speed" });
     }
     return gaps;
   }
@@ -270,7 +276,7 @@
   }
   function findStillPeriods(pts, opts = {}) {
     const minMs = opts.minMs ?? STILL_MIN_MS, minR = opts.minRadiusM ?? STILL_MIN_RADIUS_M, maxR = opts.maxRadiusM ?? STILL_MAX_RADIUS_M;
-    const gapMs = opts.gapMs ?? GAP_MAX_MS;
+    const gapMs = opts.gapMs ?? STILL_MAX_HOLE_MS;
     const n = pts.length, out = [];
     let i = 0;
     while (i < n) {

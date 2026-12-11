@@ -6,7 +6,10 @@
  * Feature properties used: timestamp, accuracy_m, provider (gps|network|fused).
  */
 
-export const GAP_MAX_MS = 10 * 60 * 1000;   // longer than this between two points: no line
+export const GAP_MAX_MS = 10 * 60 * 1000;   // longer than this between two points AND displaced: no line
+export const GAP_SAME_PLACE_MIN_M = 100;    // a time hole is a gap only if the points are farther apart than max(accuracies, this) ...
+export const GAP_SAME_PLACE_MAX_MS = 12 * 3600 * 1000; // ... or if the hole is longer than this (phone off or dead)
+export const STILL_MAX_HOLE_MS = 3 * 3600 * 1000;      // a still period goes on across a same-place hole up to this long
 export const GAP_MAX_SPEED_MPS = 55;        // ~200 km/h: faster is not a real movement ...
 export const GAP_MIN_DIST_M = 200;          // ... unless it is only GPS jitter over a short distance
 export const COARSE_ACCURACY_M = 100;       // accuracy above this: coarse, never a position
@@ -60,11 +63,17 @@ export function drawnPoints(pts, showAll) {
  */
 export function findGaps(pts, opts = {}) {
   const maxMs = opts.maxMs ?? GAP_MAX_MS, maxSpeed = opts.maxSpeedMps ?? GAP_MAX_SPEED_MPS, minDist = opts.minDistM ?? GAP_MIN_DIST_M;
+  const sp = opts.samePlaceM ?? GAP_SAME_PLACE_MIN_M, longMs = opts.samePlaceMaxMs ?? GAP_SAME_PLACE_MAX_MS;
   const gaps = [];
   for (let i = 1; i < pts.length; i++) {
     const dt = pts[i].t - pts[i - 1].t;
     const d = distM(pts[i - 1], pts[i]);
-    if (dt > maxMs) gaps.push({ i, dtMs: dt, distM: d, reason: 'time' });
+    if (dt > maxMs) {
+      // V-F5 relaxed: the phone records only every 15 to 30 min while stopped; a hole between two points at the
+      // same place (within max(accuracies, 100 m)) is normal, not a gap, unless it is very long
+      const same = d <= Math.max(accOf(pts[i - 1]), accOf(pts[i]), sp);
+      if (!same || dt > longMs) gaps.push({ i, dtMs: dt, distM: d, reason: 'time' });
+    }
     else if (d > minDist && d / Math.max(dt, 1000) * 1000 > maxSpeed) gaps.push({ i, dtMs: dt, distM: d, reason: 'speed' });
   }
   return gaps;
@@ -107,13 +116,13 @@ function accOf(p) {
  * V-F5: "still here" periods in pts (sorted by time, the points that are DISPLAYED: hidden non-GPS or
  * coarse points must be filtered out before). A period = consecutive points that all lie within
  * max(accuracy, 30 m) (the larger accuracy of the first point and the tested one, capped at 100 m) of the
- * first point, with no gap (findGaps rule) between them, lasting at least minMs (20 min).
+ * first point, with no hole longer than 3 h between two of them (a same-place hole up to 3 h keeps the stay going), lasting at least minMs (20 min).
  * Returns [{ from, to (indices in pts, inclusive), count, t0, t1 (epoch ms), lat, lon (centroid), numFrom, numTo }].
  * Greedy and linear in practice: a failed start restarts at the next point.
  */
 export function findStillPeriods(pts, opts = {}) {
   const minMs = opts.minMs ?? STILL_MIN_MS, minR = opts.minRadiusM ?? STILL_MIN_RADIUS_M, maxR = opts.maxRadiusM ?? STILL_MAX_RADIUS_M;
-  const gapMs = opts.gapMs ?? GAP_MAX_MS;
+  const gapMs = opts.gapMs ?? STILL_MAX_HOLE_MS;
   const n = pts.length, out = [];
   let i = 0;
   while (i < n) {
