@@ -17,6 +17,8 @@ Mirror of the HopMap app plan, section "PRIORITY 0 — Field feedback" (items F1
 - [ ] V-F5. "Still here" periods: when the phone adds a marker for a long stay (F5-2), show "stayed here from 22:30 to 05:49" instead of a hole. Wait for the phone-side format (shared contract: mirror in both workplans).
 - [ ] V-F6. Number the points in the popup consistently with the phone (1-based, by time), so the owner can name a point to the agents.
 
+- [ ] V-F7. Watch request (app plan F6): when the owner opens a phone's position in the viewer, write the encrypted, expiring "watch request" file defined in the shared contract (F6-1), renew it while the view stays open and let it expire when closed. Show "asked the phone for frequent updates; the first answer can take a few minutes" instead of a blank wait. Wait for the contract (F6-1) before coding.
+
 ## 1. Finish the rename and the hand-over (blocking for daily use)
 
 - [x] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
