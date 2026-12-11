@@ -6,7 +6,8 @@
  *   (Same format as the app's SealedKey; the magic kept its historical value after the rename.)
  * The passphrase is the one the phone handed over at pairing (base64url of 32 random bytes).
  * The decrypted envelope is the plaintext trace exported by the Android app:
- *   { v, kind: "hopmap-trace", exportedAt: "…", filtered: [...], raw: [...] }
+ *   { v, kind: "hopmap-trace", exportedAt: "…", baseId?: "…", filtered: [...], raw?: [...] }
+ *   (raw is absent since the phone build with F9-3: raw measurements stay on the phone)
  *   (older files: kind "findme-trace", and v1 with a single "features" list).
  */
 
@@ -61,11 +62,13 @@ export function traceSets(envelope) {
   if (!envelope || !TRACE_KINDS.includes(envelope.kind)) {
     throw new Error('Unknown sealed content (kind=' + (envelope && envelope.kind) + ')');
   }
-  if (Array.isArray(envelope.filtered) && Array.isArray(envelope.raw)) {
-    return { filtered: envelope.filtered, raw: envelope.raw };
+  if (Array.isArray(envelope.filtered)) {
+    // New phones (hopmap F9-3) no longer upload raw: raw = [] and noRaw tells the UI why it is empty.
+    const hasRaw = Array.isArray(envelope.raw);
+    return { filtered: envelope.filtered, raw: hasRaw ? envelope.raw : [], noRaw: !hasRaw };
   }
   if (Array.isArray(envelope.features)) {
-    return { filtered: envelope.features, raw: envelope.features };
+    return { filtered: envelope.features, raw: envelope.features, noRaw: false };
   }
   throw new Error('Unknown sealed content (no trace)');
 }

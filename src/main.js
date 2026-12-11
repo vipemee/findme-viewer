@@ -9,6 +9,7 @@ import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
 import { sortByTime, numberPoints, pointClass, drawnPoints, currentPosition } from './trace-display.mjs';
+import { deltaFilesFor, deltaFeatures, combineSets, freshnessWarning, NO_RAW_MESSAGE } from './trace-merge.mjs';
 import { addHopTrace as addHopTraceR } from './trace-render.mjs';
 import { accuracyByCategory } from './phase-accuracy.mjs';
 import { t, setLocale, pickLocale } from './i18n/index.mjs';
@@ -206,31 +207,70 @@ async function fetchFile(p) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-/** Opens a keystore.sealed.viewer with the paired passphrase, cached by mtime. */
-async function openSealed(file, passphrase) {
-  const hit = sealedCache[file.path];
-  if (hit && hit.mtime === file.mtime && hit.passphrase === passphrase) {
-    if (hit.error) throw hit.error;
-    return hit;
+const deltaCache = {}; // viewer-delta file path -> { features } | { bad: true } (names are immutable: a name is a cache key)
+
+/** Downloads + unseals the not-yet-cached deltas of this base (V-F8); a missing or failed one is simply retried later. */
+async function loadDeltas(files, baseId, passphrase) {
+  const todo = files.filter((f) => !deltaCache[f.path]);
+  for (let i = 0; i < todo.length; i += 4) {
+    await Promise.all(todo.slice(i, i + 4).map(async (f) => {
+      try {
+        const env = await unsealKeystore(await fetchFile(f.path), passphrase);
+        const feats = deltaFeatures(env, baseId);
+        deltaCache[f.path] = feats ? { features: feats, exportedAt: env.exportedAt } : { bad: true };
+      } catch (e) {
+        // network error / file not yet complete: retry at the next refresh. A real decrypt/format error is final.
+        if (!/HTTP|fetch|network/i.test(e.message)) deltaCache[f.path] = { bad: true };
+      }
+    }));
   }
-  try {
-    const env = await unsealKeystore(await fetchFile(file.path), passphrase);
-    const entry = { mtime: file.mtime, passphrase, env, sets: traceSets(env) };
-    sealedCache[file.path] = entry;
-    return entry;
-  } catch (e) {
-    // Don't re-run PBKDF2 on the same file until it changes (network errors are retried).
-    if (!/HTTP/.test(e.message)) sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
-    throw e;
-  }
+  return files.map((f) => deltaCache[f.path]).filter((d) => d && d.features);
 }
 
-/** The phone re-seals the viewer copy periodically, not at every fix: say how fresh it is. */
-function snapshotText(env, file) {
+/** Opens a keystore.sealed.viewer with the paired passphrase (cached by mtime) and merges its viewer-delta/ files. */
+async function openSealed(file, passphrase, storeNode) {
+  let entry = sealedCache[file.path];
+  if (entry && entry.mtime === file.mtime && entry.passphrase === passphrase) {
+    if (entry.error) throw entry.error;
+  } else {
+    try {
+      const env = await unsealKeystore(await fetchFile(file.path), passphrase);
+      entry = { mtime: file.mtime, passphrase, env, baseSets: traceSets(env), sets: null, deltaSig: null, deltas: [] };
+      entry.sets = entry.baseSets;
+      sealedCache[file.path] = entry;
+    } catch (e) {
+      // Don't re-run PBKDF2 on the same file until it changes (network errors are retried).
+      if (!/HTTP/.test(e.message)) sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
+      throw e;
+    }
+  }
+  // Deltas of this base (absent while the phone setting is off: then nothing changes).
+  const baseId = entry.env.baseId;
+  const files = deltaFilesFor(storeNode, baseId);
+  if (files.length || entry.deltaSig) {
+    const sig = files.map((f) => f.path + '|' + f.mtime).join(',');
+    if (sig !== entry.deltaSig) {
+      try {
+        entry.deltas = await loadDeltas(files, baseId, passphrase);
+        entry.deltaSig = sig;
+        entry.sets = combineSets(entry.baseSets, entry.deltas.map((d) => d.features));
+      } catch (e) { /* keep the base as is */ }
+    }
+  }
+  return entry;
+}
+
+/** Freshness of the viewer copy: the phone uploads only when something is new, so an old copy is not "phone dead". */
+function snapshotText(entry, file) {
+  const env = entry.env;
   const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
-  const t = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
-  const ageH = (Date.now() - t) / 3600000;
-  return `trace as of ${at}` + (ageH > 6 ? ` ⚠ ${Math.round(ageH)} h old: the phone has not re-sealed recently` : '');
+  const baseT = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
+  const deltaT = Math.max(-Infinity, ...entry.deltas.map((d) => Date.parse(d.exportedAt || '')).filter(Number.isFinite));
+  const fromDelta = Number.isFinite(deltaT) && deltaT > baseT;
+  const last = fromDelta ? deltaT : baseT;
+  const declared = env && Number.isFinite(env.uploadIntervalMs) ? env.uploadIntervalMs : null;
+  return `trace as of ${fromDelta ? fmtTs(last) : at}` + freshnessWarning({
+    lastUpdateMs: last, nowMs: Date.now(), hasBaseId: env && env.baseId != null, fromDelta, declaredIntervalMs: declared });
 }
 
 async function showStore(storePath) {
@@ -264,7 +304,7 @@ async function showStore(storePath) {
   let entry;
   setMapBusy(true);
   try {
-    entry = await openSealed(file, pr.passphrase);
+    entry = await openSealed(file, pr.passphrase, storeNode);
   } catch (e) {
     const netErr = /HTTP/.test(e.message);
     setStatus(netErr
@@ -279,7 +319,7 @@ async function showStore(storePath) {
   deviceInfo.set(storePath, { env: entry.env });
   if (changed || !traceLayer) drawTraceSets(sealedSets); // redraw also after a mode switch cleared the map
   setDevTitle('🐸 ' + deviceTitle(storePath));
-  setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) — ${snapshotText(entry.env, file)}`, 'ok');
+  setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? 'raw stays on the phone' : 'raw ' + sealedSets.raw.length + ' pt(s)'} — ${snapshotText(entry, file)}`, 'ok');
 }
 
 
@@ -346,7 +386,7 @@ async function refreshOverlays() {
     const file = node && findFile(node, SEALED_NAME);
     if (!file) { removeOverlay(dir); continue; }
     try {
-      const entry = await openSealed(file, pr.passphrase);
+      const entry = await openSealed(file, pr.passphrase, node);
       if (appMode !== 'murena' || dir === activeStore) continue; // the user moved on meanwhile
       deviceInfo.set(dir, { env: entry.env });
       if (!overlays.has(dir) || overlays.get(dir).sets !== entry.sets) drawOverlay(dir, entry.sets);
@@ -428,6 +468,7 @@ function findNode(node, p) {
 
 /* ---------- map ---------- */
 
+let noRawOnPhone = false; // the displayed sealed trace has no raw section (phone build F9-3 and later)
 let rawLayerRef = null; // raw-measurements layer of the dual view
 let stepPts = [];        // points currently browsable with ← → (filtered or raw, per viewMode)
 let stepIdx = -1;
@@ -933,9 +974,17 @@ function renderPointInfo(p, rejected) {
   if (b) b.onclick = () => { if (viewMode === 'raw') setRejectedVisible(!rejectedOn); };
 }
 
+/** The Raw button explains itself when the phone keeps its raw measurements. */
+function updateRawButton() {
+  const b = $('modeRaw');
+  if (!b) return;
+  b.title = noRawOnPhone ? NO_RAW_MESSAGE : '';
+  b.style.opacity = noRawOnPhone ? '0.6' : '';
+}
+
 /** Switches the ← → navigation (and GeoJSON highlight) between the filtered and raw traces. */
 function setViewMode(mode) {
-  if (mode === 'raw' && !rawNavPts.length) { setStatus(rawPtsArr.length ? 'No final raw points available (only provisional fixes) for this trace' : 'No raw points available for this trace', 'err'); return; }
+  if (mode === 'raw' && !rawNavPts.length) { setStatus(noRawOnPhone ? NO_RAW_MESSAGE : rawPtsArr.length ? 'No final raw points available (only provisional fixes) for this trace' : 'No raw points available for this trace', 'err'); return; }
   viewMode = mode;
   $('modeFiltered')?.classList.toggle('on', mode === 'filtered');
   $('modeRaw')?.classList.toggle('on', mode === 'raw');
@@ -1011,6 +1060,7 @@ document.addEventListener('keydown', (e) => {
 function drawFeatures(features) {
   clearTrace();
   filteredPtsArr = toPtsLocal(features);
+  noRawOnPhone = false; updateRawButton();
   rawPtsArr = []; // plain GeoJSON import has no raw section
   filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
   rawNavPts = []; provGroups = new Map(); rawIdxOf = new Map();
@@ -1119,13 +1169,16 @@ function drawTraceSets(allSets) {
   }
   clearTrace();       // also drops lastSets (Forget / mode switch must not keep a trace around)
   lastSets = allSets;
+  noRawOnPhone = !!allSets.noRaw;
+  updateRawButton();
   showFolders(); // a trace is displayed (paired/unlocked) → the folder section is relevant
   filteredPtsArr = toPtsLocal(sets.filtered, rangeNumbers(allSets.filtered));
   rawPtsArr = toPtsLocal(sets.raw || [], rangeNumbers(allSets.raw || []));
   filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
   computeRejectedCauses();
   buildRawNav();
-  stepPts = currentStepPts();
+  if (noRawOnPhone && viewMode !== 'filtered') setViewMode('filtered'); // no raw to show: back to the filtered view
+stepPts = currentStepPts();
   renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
   analyzePhases();
   const filteredPts = filteredPtsArr;

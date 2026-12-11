@@ -272,6 +272,33 @@ async function run() {
   await waitFor(`/Trace 5 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 're-sealed trace');
   ok('re-sealed trace picked up on refresh');
 
+  // V-F8: new phone build: base without raw + baseId, small deltas (one of an older base is ignored).
+  {
+    const feat = (i) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [2.35 + i / 1000, 48.85] }, properties: { timestamp: new Date(Date.UTC(2026, 11, 7, 10, i)).toISOString(), accuracy_m: 8, movement: 'walking' } });
+    const noRawBase = (n) => JSON.stringify({ v: 2, kind: 'hopmap-trace', exportedAt: new Date().toISOString(), baseId: '777', filtered: Array.from({ length: n }, (_, i) => feat(i)) });
+    const delta = (baseId, seq, idx) => JSON.stringify({ v: 3, kind: 'hopmap-trace-delta', baseId, seq, exportedAt: new Date().toISOString(), filtered: idx.map(feat) });
+    putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(noRawBase(4), passphrase));
+    await js(`document.getElementById('refreshBtn').click()`);
+    await waitFor(`/Trace 4 pt\\(s\\) \\/ raw stays on the phone/.test(document.getElementById('davStatus').textContent)`, 'trace without raw (setting off, no deltas)');
+    ok('envelope without raw displayed, no crash');
+    await js(`document.getElementById('modeRaw').click()`);
+    await waitFor(`/stay on the phone/.test(document.getElementById('davStatus').textContent)`, 'raw view message');
+    ok('raw view says raw measurements stay on the phone');
+    putFile('HopMap/solo/mydevice/viewer-delta/777-000000.sealed', await seal(delta('777', 0, [4, 5]), passphrase));
+    putFile('HopMap/solo/mydevice/viewer-delta/777-000002.sealed', await seal(delta('777', 2, [7]), passphrase)); // seq 1 missing
+    putFile('HopMap/solo/mydevice/viewer-delta/555-000000.sealed', await seal(delta('555', 0, [20, 21, 22]), passphrase)); // older base
+    await js(`document.getElementById('refreshBtn').click()`);
+    await waitFor(`/Trace 7 pt\\(s\\) \\/ raw stays on the phone/.test(document.getElementById('davStatus').textContent)`, 'base + deltas merged');
+    ok('base + deltas merged (other base ignored, seq gap tolerated)');
+    putFile('HopMap/solo/mydevice/keystore.sealed.viewer', await seal(trace(5), passphrase));
+    files.delete('HopMap/solo/mydevice/viewer-delta/777-000000.sealed');
+    files.delete('HopMap/solo/mydevice/viewer-delta/777-000002.sealed');
+    files.delete('HopMap/solo/mydevice/viewer-delta/555-000000.sealed');
+    await js(`document.getElementById('refreshBtn').click()`);
+    await waitFor(`/Trace 5 pt\\(s\\) \\/ raw 6 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 'old envelope with raw again');
+    ok('old envelope with raw still displayed');
+  }
+
   // Colour hops by motion: one colour per phone by default, one per movement when switched on.
   const hopColours = () => js(`[...new Set([...document.querySelectorAll('.leaflet-overlay-pane path[stroke-dasharray]')].map((e) => e.getAttribute('stroke')))].sort()`);
   const before = await hopColours();

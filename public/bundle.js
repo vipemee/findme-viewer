@@ -44,11 +44,12 @@
     if (!envelope || !TRACE_KINDS.includes(envelope.kind)) {
       throw new Error("Unknown sealed content (kind=" + (envelope && envelope.kind) + ")");
     }
-    if (Array.isArray(envelope.filtered) && Array.isArray(envelope.raw)) {
-      return { filtered: envelope.filtered, raw: envelope.raw };
+    if (Array.isArray(envelope.filtered)) {
+      const hasRaw = Array.isArray(envelope.raw);
+      return { filtered: envelope.filtered, raw: hasRaw ? envelope.raw : [], noRaw: !hasRaw };
     }
     if (Array.isArray(envelope.features)) {
-      return { filtered: envelope.features, raw: envelope.features };
+      return { filtered: envelope.features, raw: envelope.features, noRaw: false };
     }
     throw new Error("Unknown sealed content (no trace)");
   }
@@ -319,6 +320,72 @@
     const out = [];
     for (let i = 0; i < n; i++) if (keep[i]) out.push(i);
     return out;
+  }
+
+  // src/trace-merge.mjs
+  var DELTA_DIR = "viewer-delta";
+  var DELTA_KIND = "hopmap-trace-delta";
+  var NO_RAW_MESSAGE = "Raw measurements stay on the phone: this phone no longer uploads them, so there is nothing to show in the raw view.";
+  function parseDeltaName(name) {
+    const m = /^(\d+)-(\d+)\.sealed$/.exec(String(name || ""));
+    return m ? { baseId: m[1], seq: parseInt(m[2], 10) } : null;
+  }
+  function deltaFilesFor(storeNode, baseId) {
+    if (baseId == null || !storeNode) return [];
+    const dir = (storeNode.children || []).find((c) => c.type === "dir" && c.name === DELTA_DIR);
+    if (!dir) return [];
+    return (dir.children || []).filter((c) => c.type === "file").map((c) => ({ node: c, id: parseDeltaName(c.name) })).filter((x) => x.id && x.id.baseId === String(baseId)).sort((a, b) => a.id.seq - b.id.seq).map((x) => x.node);
+  }
+  function deltaFeatures(env, baseId) {
+    if (!env || env.kind !== DELTA_KIND || !Array.isArray(env.filtered)) return null;
+    if (String(env.baseId) !== String(baseId)) return null;
+    return env.filtered;
+  }
+  function featureTime(f) {
+    const raw = f && f.properties && f.properties.timestamp;
+    return typeof raw === "number" ? raw : Date.parse(raw || "");
+  }
+  function mergeFeatures(...lists) {
+    const seen = /* @__PURE__ */ new Set();
+    const dated = [];
+    const undated = [];
+    for (const list of lists) {
+      for (const f of list || []) {
+        if (!f || typeof f !== "object") continue;
+        const t2 = featureTime(f);
+        if (!Number.isFinite(t2)) {
+          undated.push(f);
+          continue;
+        }
+        if (seen.has(t2)) continue;
+        seen.add(t2);
+        dated.push({ t: t2, f });
+      }
+    }
+    dated.sort((a, b) => a.t - b.t);
+    return dated.map((x) => x.f).concat(undated);
+  }
+  function combineSets(baseSets, deltaLists) {
+    return {
+      filtered: deltaLists && deltaLists.length ? mergeFeatures(baseSets.filtered, ...deltaLists) : baseSets.filtered,
+      raw: baseSets.raw || [],
+      noRaw: !!baseSets.noRaw
+    };
+  }
+  var MIN_STALE_MS = 30 * 6e4;
+  var OLD_BASE_STALE_MS = 6 * 36e5;
+  var NEW_BASE_STALE_MS = 26 * 36e5;
+  function staleLimitMs({ hasBaseId = false, fromDelta = false, declaredIntervalMs = null } = {}) {
+    const base = hasBaseId && !fromDelta ? NEW_BASE_STALE_MS : OLD_BASE_STALE_MS;
+    const declared = Number.isFinite(declaredIntervalMs) && declaredIntervalMs > 0 ? declaredIntervalMs * 3 : 0;
+    return Math.max(MIN_STALE_MS, declared, base);
+  }
+  function freshnessWarning({ lastUpdateMs, nowMs, hasBaseId = false, fromDelta = false, declaredIntervalMs = null }) {
+    if (!Number.isFinite(lastUpdateMs)) return "";
+    const age = nowMs - lastUpdateMs;
+    if (age <= staleLimitMs({ hasBaseId, fromDelta, declaredIntervalMs })) return "";
+    const h = Math.round(age / 36e5);
+    return ` \u26A0 last update from the phone ${h} h ago (the phone only uploads when it has something new, so it may simply be idle or offline)`;
   }
 
   // src/trace-render.mjs
@@ -683,27 +750,67 @@
     if (!r.ok) throw new Error(p + " \u2192 HTTP " + r.status);
     return new Uint8Array(await r.arrayBuffer());
   }
-  async function openSealed(file, passphrase) {
-    const hit = sealedCache[file.path];
-    if (hit && hit.mtime === file.mtime && hit.passphrase === passphrase) {
-      if (hit.error) throw hit.error;
-      return hit;
+  var deltaCache = {};
+  async function loadDeltas(files, baseId, passphrase) {
+    const todo = files.filter((f) => !deltaCache[f.path]);
+    for (let i = 0; i < todo.length; i += 4) {
+      await Promise.all(todo.slice(i, i + 4).map(async (f) => {
+        try {
+          const env = await unsealKeystore(await fetchFile(f.path), passphrase);
+          const feats = deltaFeatures(env, baseId);
+          deltaCache[f.path] = feats ? { features: feats, exportedAt: env.exportedAt } : { bad: true };
+        } catch (e) {
+          if (!/HTTP|fetch|network/i.test(e.message)) deltaCache[f.path] = { bad: true };
+        }
+      }));
     }
-    try {
-      const env = await unsealKeystore(await fetchFile(file.path), passphrase);
-      const entry = { mtime: file.mtime, passphrase, env, sets: traceSets(env) };
-      sealedCache[file.path] = entry;
-      return entry;
-    } catch (e) {
-      if (!/HTTP/.test(e.message)) sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
-      throw e;
-    }
+    return files.map((f) => deltaCache[f.path]).filter((d) => d && d.features);
   }
-  function snapshotText(env, file) {
+  async function openSealed(file, passphrase, storeNode) {
+    let entry = sealedCache[file.path];
+    if (entry && entry.mtime === file.mtime && entry.passphrase === passphrase) {
+      if (entry.error) throw entry.error;
+    } else {
+      try {
+        const env = await unsealKeystore(await fetchFile(file.path), passphrase);
+        entry = { mtime: file.mtime, passphrase, env, baseSets: traceSets(env), sets: null, deltaSig: null, deltas: [] };
+        entry.sets = entry.baseSets;
+        sealedCache[file.path] = entry;
+      } catch (e) {
+        if (!/HTTP/.test(e.message)) sealedCache[file.path] = { mtime: file.mtime, passphrase, error: e };
+        throw e;
+      }
+    }
+    const baseId = entry.env.baseId;
+    const files = deltaFilesFor(storeNode, baseId);
+    if (files.length || entry.deltaSig) {
+      const sig = files.map((f) => f.path + "|" + f.mtime).join(",");
+      if (sig !== entry.deltaSig) {
+        try {
+          entry.deltas = await loadDeltas(files, baseId, passphrase);
+          entry.deltaSig = sig;
+          entry.sets = combineSets(entry.baseSets, entry.deltas.map((d) => d.features));
+        } catch (e) {
+        }
+      }
+    }
+    return entry;
+  }
+  function snapshotText(entry, file) {
+    const env = entry.env;
     const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
-    const t2 = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
-    const ageH = (Date.now() - t2) / 36e5;
-    return `trace as of ${at}` + (ageH > 6 ? ` \u26A0 ${Math.round(ageH)} h old: the phone has not re-sealed recently` : "");
+    const baseT = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
+    const deltaT = Math.max(-Infinity, ...entry.deltas.map((d) => Date.parse(d.exportedAt || "")).filter(Number.isFinite));
+    const fromDelta = Number.isFinite(deltaT) && deltaT > baseT;
+    const last = fromDelta ? deltaT : baseT;
+    const declared = env && Number.isFinite(env.uploadIntervalMs) ? env.uploadIntervalMs : null;
+    return `trace as of ${fromDelta ? fmtTs(last) : at}` + freshnessWarning({
+      lastUpdateMs: last,
+      nowMs: Date.now(),
+      hasBaseId: env && env.baseId != null,
+      fromDelta,
+      declaredIntervalMs: declared
+    });
   }
   async function showStore(storePath) {
     if (!scanData) return;
@@ -742,7 +849,7 @@
     let entry;
     setMapBusy(true);
     try {
-      entry = await openSealed(file, pr.passphrase);
+      entry = await openSealed(file, pr.passphrase, storeNode);
     } catch (e) {
       const netErr = /HTTP/.test(e.message);
       setStatus(netErr ? `Cannot read the trace of ${storePath}: ${e.message}. Retrying at the next refresh.` : `The saved key no longer opens this phone's trace (it was probably paired with another desktop). Use Advanced > "Forget this phone", then pair again (\u{1F517}). Not retrying until the file changes.`, "err");
@@ -757,7 +864,7 @@
     deviceInfo.set(storePath, { env: entry.env });
     if (changed || !traceLayer) drawTraceSets(sealedSets);
     setDevTitle("\u{1F438} " + deviceTitle(storePath));
-    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / raw ${sealedSets.raw.length} pt(s) \u2014 ${snapshotText(entry.env, file)}`, "ok");
+    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? "raw stays on the phone" : "raw " + sealedSets.raw.length + " pt(s)"} \u2014 ${snapshotText(entry, file)}`, "ok");
   }
   var hiddenDevices = /* @__PURE__ */ new Set();
   var deviceInfo = /* @__PURE__ */ new Map();
@@ -813,7 +920,7 @@
         continue;
       }
       try {
-        const entry = await openSealed(file, pr.passphrase);
+        const entry = await openSealed(file, pr.passphrase, node);
         if (appMode !== "murena" || dir === activeStore) continue;
         deviceInfo.set(dir, { env: entry.env });
         if (!overlays.has(dir) || overlays.get(dir).sets !== entry.sets) drawOverlay(dir, entry.sets);
@@ -890,6 +997,7 @@
     }
     return null;
   }
+  var noRawOnPhone = false;
   var rawLayerRef = null;
   var stepPts = [];
   var stepIdx = -1;
@@ -1346,9 +1454,15 @@ ${rBlocks.join(",\n")}
       if (viewMode === "raw") setRejectedVisible(!rejectedOn);
     };
   }
+  function updateRawButton() {
+    const b = $("modeRaw");
+    if (!b) return;
+    b.title = noRawOnPhone ? NO_RAW_MESSAGE : "";
+    b.style.opacity = noRawOnPhone ? "0.6" : "";
+  }
   function setViewMode(mode) {
     if (mode === "raw" && !rawNavPts.length) {
-      setStatus(rawPtsArr.length ? "No final raw points available (only provisional fixes) for this trace" : "No raw points available for this trace", "err");
+      setStatus(noRawOnPhone ? NO_RAW_MESSAGE : rawPtsArr.length ? "No final raw points available (only provisional fixes) for this trace" : "No raw points available for this trace", "err");
       return;
     }
     viewMode = mode;
@@ -1425,6 +1539,8 @@ ${rBlocks.join(",\n")}
   function drawFeatures(features) {
     clearTrace();
     filteredPtsArr = toPtsLocal(features);
+    noRawOnPhone = false;
+    updateRawButton();
     rawPtsArr = [];
     filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
     rawNavPts = [];
@@ -1527,12 +1643,15 @@ ${rBlocks.join(",\n")}
     }
     clearTrace();
     lastSets = allSets;
+    noRawOnPhone = !!allSets.noRaw;
+    updateRawButton();
     showFolders();
     filteredPtsArr = toPtsLocal(sets.filtered, rangeNumbers(allSets.filtered));
     rawPtsArr = toPtsLocal(sets.raw || [], rangeNumbers(allSets.raw || []));
     filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
     computeRejectedCauses();
     buildRawNav();
+    if (noRawOnPhone && viewMode !== "filtered") setViewMode("filtered");
     stepPts = currentStepPts();
     renderGeojsonBrowsable(filteredPtsArr, rawPtsArr);
     analyzePhases();
