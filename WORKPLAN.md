@@ -19,6 +19,8 @@ Mirror of the HopMap app plan, section "PRIORITY 0 — Field feedback" (items F1
 
 - [ ] V-F7. Watch request (app plan F6): when the owner opens a phone's position in the viewer, write the encrypted, expiring "watch request" file defined in the shared contract (F6-1), renew it while the view stays open and let it expire when closed. Show "asked the phone for frequent updates; the first answer can take a few minutes" instead of a blank wait. Wait for the contract (F6-1) before coding.
 
+- [ ] V-F8. New upload layout (app plan F9): the phone will stop rewriting one big history file per day and will write small per-batch files, and the viewer copy will no longer contain the raw trace and will be updated by small deltas instead of a full hourly re-seal. The viewer must read both the old and the new layouts, merge the batches in time order, and never expect a `raw` key. Wait for the file layout (F9-2, F9-4) in the shared contract before coding.
+
 ## 1. Finish the rename and the hand-over (blocking for daily use)
 
 - [x] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
