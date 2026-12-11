@@ -21,6 +21,8 @@ Mirror of the HopMap app plan, section "PRIORITY 0 — Field feedback" (items F1
 
 - [ ] V-F8. New upload layout (app plan F9): the phone will stop rewriting one big history file per day and will write small per-batch files, and the viewer copy will no longer contain the raw trace and will be updated by small deltas instead of a full hourly re-seal. The viewer must read both the old and the new layouts, merge the batches in time order, and never expect a `raw` key. Wait for the file layout (F9-2, F9-4) in the shared contract before coding.
 
+- [ ] V-F9. Explain why a position is not updated (app plan F10): show the sentences computed from the phone's published status and the age of the last news: "Probably here: still since 22:30, next news expected by 05:42", "Moving, updated 20 s ago", "No news since 14:02 (expected every 5 min), last known moving at 40 km/h: do not assume this is the current position", "Location is switched off on this phone". Show the state of a watch request (sent, waiting, answered, no answer). Old phones without status fall back to "last seen". Wait for the status fields in the shared contract (F10-1).
+
 ## 1. Finish the rename and the hand-over (blocking for daily use)
 
 - [x] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
