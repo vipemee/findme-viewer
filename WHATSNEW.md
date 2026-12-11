@@ -6,6 +6,9 @@ Per-release novelties, by category. Newest first.
 
 ### Fixes
 
+- The viewer opens traces from the new phone build, which no longer uploads its raw measurements (V-F8): before, the sealed copy was refused ("Unknown sealed content (no trace)"). The Raw button now says "Raw measurements stay on the phone" and the status line "raw stays on the phone". Old copies with raw still work
+- An old viewer copy is no longer reported as a stale phone too early (V-F8): the phone uploads at most once per slot and not at all when nothing is new. The warning appears after 6 h (26 h when the copy is a daily base without deltas), never before 30 minutes, and says the phone "may simply be idle or offline"
+
 - No more straight line through a hole in the data (V-F1): when two consecutive points are more than 10 minutes apart, or the speed between them is implausible (above 55 m/s over more than 200 m), they are not joined by a hop; a grey long-dash line is drawn instead and its hover text says "No data for 20 min (13.2 km between #812 and #813)"
 - Points are drawn and numbered in time order, so out-of-order points no longer zigzag (V-F2)
 - Points the phone did not measure with GPS (provider network or fused) and coarse points (accuracy above 100 m) are hidden by default (V-F3); the new button "Show non-GPS / coarse points" draws them as grey hollow dashed pads. The "current position" is the latest usable point: a newer but worse fix is never promoted, and its popup says so (F8-4)
@@ -13,6 +16,8 @@ Per-release novelties, by category. Newest first.
 - CI e2e contrast audit no longer flags invisible (opacity 0) Leaflet tooltips; threshold unchanged for visible text (test only)
 
 ### Improvements
+
+- Small updates from the phone (V-F8): the viewer reads the base copy plus the `viewer-delta/<baseId>-<seq>.sealed` files, ignores deltas of another base, merges by point time, downloads each delta once and tolerates missing or late ones. Works the same when the phone setting is off (no deltas) or on. The viewer still does not read `hist/`
 
 - Big traces stay fast (V-F4): above 1,500 points the line is simplified (about 10 m) when zoomed out and shows every point from zoom 16, and only the points of the visible area are drawn (at most 1,500 pads at once). Synthetic 30 days (25,000 points), hidden Electron window: showing the trace took about 1.2 s and 25,000 map elements before, now about 1 ms plus a 70 to 125 ms redraw after each pan or zoom with about 1,500 elements. Benchmark: `scripts/bench-trace.cjs`
 - When the phone unpairs this desktop, the viewer now forgets that phone by itself (its key, cached trace and pairing record; other phones are untouched) and shows "This phone unpaired this desktop; its data was removed. Pair again with the link button". Only when the unpair is certain (the sealed file is gone and a direct request answers 404), never on a network error or a transient failure. Advanced > "Forget this phone" still works
