@@ -8,6 +8,8 @@
 import { unsealKeystore, traceSets } from './decrypt.js';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
+import { sortByTime, numberPoints, pointClass, drawnPoints, currentPosition } from './trace-display.mjs';
+import { addHopTrace as addHopTraceR } from './trace-render.mjs';
 import { accuracyByCategory } from './phase-accuracy.mjs';
 import { t, setLocale, pickLocale } from './i18n/index.mjs';
 import { isCertainlyUnpaired } from './unpair.mjs';
@@ -315,14 +317,15 @@ function clearOverlays() { for (const d of [...overlays.keys()]) removeOverlay(d
 function drawOverlay(dir, sets) {
   const old = overlays.get(dir);
   if (old && map.hasLayer(old.layer)) map.removeLayer(old.layer);
-  const pts = toPtsLocal(applyRange(sets).filtered);
+  const pts = toPtsLocal(applyRange(sets).filtered, rangeNumbers(sets.filtered));
   const layer = L.layerGroup();
   if (pts.length) {
     const st = deviceStyle(dir);
     addHopTrace(layer, pts, null, st);
-    const last = pts[pts.length - 1];
+    const cur = currentPosition(pts, showAllPts);
+    const last = cur.point;
     L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false })
-      .bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`)
+      .bindPopup(currentMarkerHtml(cur, escHtml(deviceLabel(dir))))
       .addTo(layer);
   }
   overlays.set(dir, { layer, sets, pts });
@@ -512,66 +515,35 @@ function setFrogHop(marker, on) {
   if (el) el.classList.toggle('hop', !!on);
 }
 
-/** Quadratic arc a→b, bulging towards the north (east for a north-south hop), as lat/lon samples. */
-function hopArc(a, b, n) {
-  const k = Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180) || 1; // lon degrees → same scale as lat
-  const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
-  const len = Math.hypot(dx, dy);
-  if (len === 0) return [a, b];
-  let px = -dy / len, py = dx / len;            // unit perpendicular
-  if (py < 0 || (py === 0 && px < 0)) { px = -px; py = -py; }
-  const h = 0.28 * len;                          // bulge height
-  const c = [(a[0] + b[0]) / 2 + py * h, (a[1] + b[1]) / 2 + (px * h) / k];
-  const out = [];
-  for (let i = 0; i <= n; i++) {
-    const t = i / n, u = 1 - t;
-    out.push([u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]);
-  }
-  return out;
-}
-
-/** Lily pads on every point, dashed arcs between them; older hops fade (bucketed: a handful of layers,
- * not one per segment). onPadClick(i) is called with the point index. */
 /** Arc colours when "Colour hops by motion" is on (text-safe colours are not needed here: these are lines). */
 const MOTION_COLORS = { stopped: '#c98a0b', walking: '#2e8b57', vehicle: '#2b6a96' };
 let colorByMotion = false;
 
-/** Motion of each point: its own movement stamp, else the previous point's (same rule as the phase analysis). */
-function motionsOf(pts) {
-  let prev = 'unknown';
-  return pts.map((p) => { const m = p.f.properties?.movement; if (m) prev = m; return prev; });
+/** V-F3: show the non-GPS (network, fused) and coarse (accuracy above 100 m) points too; hidden by default. */
+let showAllPts = false;
+
+/** Tooltip of a pad: its number in the time-sorted trace (same as the phone), time, accuracy, why it looks different. */
+function padLabel(p) {
+  const props = p.f.properties || {};
+  const c = pointClass(p);
+  return '#' + p.num + (p.ts ? ' ' + fmtTs(p.dts || p.ts) : '') + (props.accuracy_m ? ` ±${Math.round(props.accuracy_m)} m` : '') +
+    (c.nonGps ? ` (${props.provider}, not GPS)` : '') + (c.coarse ? ' (coarse)' : '');
 }
 
+/** Draws pts (sorted, numbered) on a layer: hidden points are left out, gaps are not joined, big traces are simplified. */
 function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0], byMotion = false) {
-  const n = pts.length;
-  const BUCKETS = 6;
-  const samples = n > 3000 ? 4 : 10;
-  // One multi-polyline per (motion, age) pair: a handful of layers whatever the trace length.
-  const motions = byMotion ? motionsOf(pts) : null;
-  const buckets = new Map();
-  for (let i = 1; i < n; i++) {
-    const age = Math.min(BUCKETS - 1, Math.floor(((i - 1) / Math.max(1, n - 1)) * BUCKETS));
-    const key = (motions ? motions[i] : '') + '|' + age;
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
-  }
-  buckets.forEach((lines, key) => {
-    const [motion, ageStr] = key.split('|');
-    const b = +ageStr;
-    L.polyline(lines, {
-      color: (motions && MOTION_COLORS[motion]) || style.arc, weight: 3, dashArray: '2 7', lineCap: 'round',
-      opacity: 0.3 + 0.7 * (b / (BUCKETS - 1)), interactive: false,
-    }).addTo(layer);
+  return addHopTraceR(L, map, layer, drawnPoints(pts, showAllPts), {
+    style, byMotion, motionColors: MOTION_COLORS, onPadClick, label: padLabel,
   });
-  const radius = n > 5000 ? 3 : 5;
-  pts.forEach((p, i) => {
-    const fade = n > 1 ? i / (n - 1) : 1;
-    const pad = L.circleMarker([p.lat, p.lon], {
-      radius, color: style.stroke, weight: 1, fillColor: style.pad, fillOpacity: 0.35 + 0.65 * fade, opacity: 0.4 + 0.6 * fade,
-    }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : '') + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : ''), { direction: 'top', offset: [0, -6] });
-    if (onPadClick) pad.on('click', () => onPadClick(i));
-    pad.addTo(layer);
-  });
+}
+
+/** Popup of the current position: the latest usable point, never a newer coarse one (F8-4). */
+function currentMarkerHtml(cur, title) {
+  const p = cur.point;
+  const acc = p.f.properties?.accuracy_m;
+  const ni = cur.newerIgnored;
+  return `<b>${title}</b> #${p.num}<br>${seenHtml(p)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : '') +
+    (ni ? `<br><i>A newer, less precise fix (#${ni.num}, ${fmtTs(ni.dts || ni.ts)}${ni.f.properties?.accuracy_m ? `, ±${Math.round(ni.f.properties.accuracy_m)} m` : ''}) is not shown.</i>` : '');
 }
 
 /** First-run state: until a trace is shown, a card on the map says what to do. */
@@ -704,8 +676,9 @@ function escHtml(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function toPtsLocal(features) {
-  return (features || [])
+function toPtsLocal(features, numOf) {
+  // numOf (optional Map feature -> number): keeps the numbers of the whole trace when only a date range is shown (V-F6)
+  const pts = sortByTime((features || [])
     .filter((f) => f.geometry && f.geometry.type === 'Point' && Array.isArray(f.geometry.coordinates))
     // dts = displayed datetime: a kept (reused) point shows the replaced fix's datetime
     // (replaced_timestamp) instead of its own stale timestamp.
@@ -717,8 +690,10 @@ function toPtsLocal(features) {
       const dts = f.properties?.replaced_timestamp || ts;
       // fix = time of the last real GPS fix (heartbeat last_fix_ts), '' on older phones.
       return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t, fix: lastFixIso(f.properties) };
-    })
-    .sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
+    }));
+  numberPoints(pts); // 1-based, by time (V-F2, V-F6): the same numbers as the phone
+  if (numOf) pts.forEach((p) => { if (numOf.has(p.f)) p.num = numOf.get(p.f); });
+  return pts;
 }
 
 /** Accuracy circle of the point selected by click / ← → (trace mode). */
@@ -854,7 +829,7 @@ function stepTo(i) {
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
   stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? '#dc2626' : '#f59e0b', weight: 3, fillColor: rejected ? '#dc2626' : '#f59e0b', fillOpacity: 0.9 })
     .addTo(map)
-    .bindTooltip(`${stepIdx + 1}/${pts.length} — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED' : '') + (viewMode === 'raw' && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ''), { direction: 'top' });
+    .bindTooltip(`#${p.num} —${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — REJECTED' : '') + (viewMode === 'raw' && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ''), { direction: 'top' });
   setSelCircle(p); // accuracy circle of the selected point
   document.querySelectorAll('.gj-point.active').forEach((e) => e.classList.remove('active'));
   const attr = viewMode === 'raw' ? 'data-ridx' : 'data-idx';
@@ -865,7 +840,7 @@ function stepTo(i) {
     el.scrollIntoView({ block: 'center' });
   }
   renderPointInfo(p, rejected);
-  setStatus(`Point ${stepIdx + 1}/${pts.length} (${viewMode}) — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — rejected by the filter' : ''), rejected ? 'err' : 'ok');
+  setStatus(`Point #${p.num} (${stepIdx + 1}/${pts.length}, ${viewMode}) — ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy ±${Math.round(p.f.properties.accuracy_m)} m` : '') + (rejected ? ' — rejected by the filter' : ''), rejected ? 'err' : 'ok');
   // Focus the point so the accuracy circle is fully visible: fit the circle's bounds
   // when there is one, otherwise center on the point at a street-level zoom.
   if (selCircle) map.flyToBounds(selCircle.getBounds().pad(0.2), { maxZoom: 18 });
@@ -884,6 +859,7 @@ function renderPointInfo(p, rejected) {
   const rows = Object.entries(props).map(([k, v]) =>
     `<tr><td>${escHtml(k)}</td><td>${isTs(k, v) ? escHtml(fmtTs(v)) : escHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`);
   if (!rows.length) rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
+  if (p.num) rows.unshift(`<tr><td>number</td><td>#${p.num} (by time, 1-based)</td></tr>`);
   const pts = currentStepPts();
   // Motion type published by the app on this very point (properties.movement)
   let phaseLine = '';
@@ -1050,10 +1026,11 @@ function drawFeatures(features) {
   traceLayer = L.layerGroup();
   const latlngs = pts.map((p) => [p.lat, p.lon]);
   addHopTrace(traceLayer, pts, null, DEVICE_STYLES[0], colorByMotion);
-  const last = pts[pts.length - 1];
+  const cur = currentPosition(pts, showAllPts);
+  const last = cur.point;
   const acc = last.f.properties?.accuracy_m;
   const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-  marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+  marker.bindPopup(currentMarkerHtml(cur, 'Current position'));
   if (acc) L.circle([last.lat, last.lon], { radius: acc, color: '#2e8b57', opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
   traceLayer.addTo(map);
   updateEmptyState();
@@ -1091,6 +1068,12 @@ function applyRange(sets) {
     return Number.isFinite(t) && (rangeFrom == null || t >= rangeFrom) && (rangeTo == null || t <= rangeTo);
   };
   return { filtered: sets.filtered.filter(keep), raw: (sets.raw || []).filter(keep) };
+}
+
+/** Point numbers of the WHOLE trace (feature -> number) when a date range hides part of it, else null (V-F6). */
+function rangeNumbers(allFeatures) {
+  if (rangeFrom == null && rangeTo == null) return null;
+  return new Map(toPtsLocal(allFeatures).map((p) => [p.f, p.num]));
 }
 
 const toLocalInput = (ms) => {
@@ -1137,8 +1120,8 @@ function drawTraceSets(allSets) {
   clearTrace();       // also drops lastSets (Forget / mode switch must not keep a trace around)
   lastSets = allSets;
   showFolders(); // a trace is displayed (paired/unlocked) → the folder section is relevant
-  filteredPtsArr = toPtsLocal(sets.filtered);
-  rawPtsArr = toPtsLocal(sets.raw || []);
+  filteredPtsArr = toPtsLocal(sets.filtered, rangeNumbers(allSets.filtered));
+  rawPtsArr = toPtsLocal(sets.raw || [], rangeNumbers(allSets.raw || []));
   filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
   computeRejectedCauses();
   buildRawNav();
@@ -1173,11 +1156,12 @@ function drawTraceSets(allSets) {
   if (filteredPts.length) {
     const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
     const st = appMode === 'murena' && activeStore ? deviceStyle(activeStore) : DEVICE_STYLES[0];
-    addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st, colorByMotion);
-    const last = filteredPts[filteredPts.length - 1];
+    addHopTrace(filteredLayer, filteredPts, (p) => userStepTo(filteredPtsArr.indexOf(p)), st, colorByMotion);
+    const cur = currentPosition(filteredPts, showAllPts);
+    const last = cur.point;
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy ±${Math.round(acc)} m` : ''));
+    marker.bindPopup(currentMarkerHtml(cur, 'Current position'));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
     if (followPosition) {
       const zoom = Math.max(map.getZoom(), 14);
@@ -2426,11 +2410,20 @@ $('davDisconnectBtn').onclick = async () => {
   await refreshScan();
 };
 $('rejectedToggle').onclick = () => setRejectedVisible(!rejectedOn);
+$('showAllPtsToggle').onclick = () => {
+  showAllPts = !showAllPts;
+  $('showAllPtsToggle').classList.toggle('on', showAllPts);
+  $('showAllPtsToggle').setAttribute('aria-pressed', String(showAllPts));
+  redrawInPlace();
+};
 $('motionColorToggle').onclick = () => {
   colorByMotion = !colorByMotion;
   $('motionColorToggle').classList.toggle('on', colorByMotion);
   $('motionColorToggle').setAttribute('aria-pressed', String(colorByMotion));
   $('motionLegend').hidden = !colorByMotion;
+  redrawInPlace();
+};
+function redrawInPlace() {
   const c = map.getCenter(), z = map.getZoom();
   const keepFollow = followPosition;
   followPosition = false; // redraw in place: do not jump to the latest point

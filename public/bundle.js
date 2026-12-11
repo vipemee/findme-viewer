@@ -196,6 +196,270 @@
     return isNaN(d) ? "" : d.toISOString();
   }
 
+  // src/trace-display.mjs
+  var GAP_MAX_MS = 10 * 60 * 1e3;
+  var GAP_MAX_SPEED_MPS = 55;
+  var GAP_MIN_DIST_M = 200;
+  var COARSE_ACCURACY_M = 100;
+  var SIMPLIFY_TOLERANCE_M = 10;
+  var R = 6371e3;
+  var rad = Math.PI / 180;
+  function distM(a, b) {
+    const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function sortByTime(pts) {
+    return pts.map((p, i) => [p, i]).sort((x, y) => x[0].t - y[0].t || x[1] - y[1]).map((x) => x[0]);
+  }
+  function numberPoints(sortedPts) {
+    sortedPts.forEach((p, i) => {
+      p.num = i + 1;
+    });
+    return sortedPts;
+  }
+  function pointClass(p) {
+    const props = p && p.f && p.f.properties || {};
+    const acc = props.accuracy_m;
+    const prov = typeof props.provider === "string" ? props.provider.toLowerCase() : "";
+    return {
+      coarse: typeof acc === "number" && acc > COARSE_ACCURACY_M,
+      nonGps: prov === "network" || prov === "fused"
+    };
+  }
+  function isDefinitive(p) {
+    const c = pointClass(p);
+    return !c.coarse && !c.nonGps;
+  }
+  function drawnPoints(pts, showAll) {
+    return showAll ? pts : pts.filter(isDefinitive);
+  }
+  function findGaps(pts, opts = {}) {
+    const maxMs = opts.maxMs ?? GAP_MAX_MS, maxSpeed = opts.maxSpeedMps ?? GAP_MAX_SPEED_MPS, minDist = opts.minDistM ?? GAP_MIN_DIST_M;
+    const gaps = [];
+    for (let i = 1; i < pts.length; i++) {
+      const dt = pts[i].t - pts[i - 1].t;
+      const d = distM(pts[i - 1], pts[i]);
+      if (dt > maxMs) gaps.push({ i, dtMs: dt, distM: d, reason: "time" });
+      else if (d > minDist && d / Math.max(dt, 1e3) * 1e3 > maxSpeed) gaps.push({ i, dtMs: dt, distM: d, reason: "speed" });
+    }
+    return gaps;
+  }
+  function splitAtGaps(pts, gaps) {
+    const cuts = new Set(gaps.map((g) => g.i));
+    const runs = [];
+    let cur = [];
+    pts.forEach((p, i) => {
+      if (cuts.has(i) && cur.length) {
+        runs.push(cur);
+        cur = [];
+      }
+      cur.push(p);
+    });
+    if (cur.length) runs.push(cur);
+    return runs;
+  }
+  function fmtDuration(ms) {
+    const s = Math.round(ms / 1e3);
+    if (s < 90) return `${s} s`;
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60), r = m % 60;
+    if (h < 48) return r ? `${h} h ${r} min` : `${h} h`;
+    return `${Math.round(h / 24)} days`;
+  }
+  function currentPosition(sortedPts, showAll) {
+    for (let i = sortedPts.length - 1; i >= 0; i--) {
+      const p = sortedPts[i];
+      const c = pointClass(p);
+      if (c.coarse) continue;
+      if (!showAll && c.nonGps) continue;
+      return { point: p, index: i, newerIgnored: i < sortedPts.length - 1 ? sortedPts[sortedPts.length - 1] : null };
+    }
+    const last = sortedPts[sortedPts.length - 1] || null;
+    return { point: last, index: sortedPts.length - 1, newerIgnored: null };
+  }
+  function simplifyIndices(pts, tolM = SIMPLIFY_TOLERANCE_M) {
+    const n = pts.length;
+    if (n <= 2) return pts.map((_, i) => i);
+    const lat0 = pts[0].lat;
+    const kx = Math.cos(lat0 * rad) * R * rad, ky = R * rad;
+    const xs = new Float64Array(n), ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      xs[i] = pts[i].lon * kx;
+      ys[i] = pts[i].lat * ky;
+    }
+    const keep = new Uint8Array(n);
+    keep[0] = keep[n - 1] = 1;
+    const stack = [0, n - 1];
+    while (stack.length) {
+      const b = stack.pop(), a = stack.pop();
+      if (b <= a + 1) continue;
+      const dx = xs[b] - xs[a], dy = ys[b] - ys[a];
+      const len2 = dx * dx + dy * dy;
+      let maxD = -1, idx = -1;
+      for (let i = a + 1; i < b; i++) {
+        let d;
+        if (len2 === 0) d = Math.hypot(xs[i] - xs[a], ys[i] - ys[a]);
+        else {
+          let t2 = ((xs[i] - xs[a]) * dx + (ys[i] - ys[a]) * dy) / len2;
+          t2 = t2 < 0 ? 0 : t2 > 1 ? 1 : t2;
+          d = Math.hypot(xs[i] - (xs[a] + t2 * dx), ys[i] - (ys[a] + t2 * dy));
+        }
+        if (d > maxD) {
+          maxD = d;
+          idx = i;
+        }
+      }
+      if (maxD > tolM) {
+        keep[idx] = 1;
+        stack.push(a, idx, idx, b);
+      }
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) if (keep[i]) out.push(i);
+    return out;
+  }
+
+  // src/trace-render.mjs
+  var STATIC_MAX_POINTS = 1500;
+  var DETAIL_ZOOM = 16;
+  var MAX_PADS_IN_VIEW = 1500;
+  function hopArc(a, b, n) {
+    const k = Math.cos((a[0] + b[0]) / 2 * Math.PI / 180) || 1;
+    const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
+    const len = Math.hypot(dx, dy);
+    if (len === 0) return [a, b];
+    let px = -dy / len, py = dx / len;
+    if (py < 0 || py === 0 && px < 0) {
+      px = -px;
+      py = -py;
+    }
+    const h = 0.28 * len;
+    const c = [(a[0] + b[0]) / 2 + py * h, (a[1] + b[1]) / 2 + px * h / k];
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const t2 = i / n, u = 1 - t2;
+      out.push([u * u * a[0] + 2 * u * t2 * c[0] + t2 * t2 * b[0], u * u * a[1] + 2 * u * t2 * c[1] + t2 * t2 * b[1]]);
+    }
+    return out;
+  }
+  var BUCKETS = 6;
+  function motionsOf(pts) {
+    let prev = "unknown";
+    return pts.map((p) => {
+      const m = p.f.properties?.movement;
+      if (m) prev = m;
+      return prev;
+    });
+  }
+  function addHopTrace(L2, map2, layer, pts, o) {
+    const n = pts.length;
+    const style = o.style;
+    const motions = o.byMotion ? motionsOf(pts) : null;
+    const idxOf = new Map(pts.map((p, i) => [p, i]));
+    const gaps = findGaps(pts);
+    const runs = splitAtGaps(pts, gaps);
+    const dyn = L2.layerGroup().addTo(layer);
+    const stat = { vertices: 0, pads: 0, lines: 0 };
+    gaps.forEach((g) => {
+      const a = pts[g.i - 1], b = pts[g.i];
+      const ll = [[a.lat, a.lon], [b.lat, b.lon]];
+      const km = g.distM >= 1e3 ? (g.distM / 1e3).toFixed(1) + " km" : Math.round(g.distM) + " m";
+      const text = `No data for ${fmtDuration(g.dtMs)} (${km} between #${a.num} and #${b.num})` + (g.reason === "speed" ? ", implausible speed" : "");
+      L2.polyline(ll, { color: "#6b7280", weight: 2, opacity: 0.6, dashArray: "10 8", interactive: false }).addTo(layer);
+      L2.polyline(ll, { color: "#6b7280", weight: 14, opacity: 0 }).bindTooltip(text, { sticky: true }).addTo(layer);
+    });
+    function lineStyle(motion, b) {
+      return {
+        color: motions && o.motionColors && o.motionColors[motion] || style.arc,
+        weight: 3,
+        dashArray: "2 7",
+        lineCap: "round",
+        opacity: 0.3 + 0.7 * (b / (BUCKETS - 1)),
+        interactive: false
+      };
+    }
+    function drawLines(runPts, samples) {
+      const buckets = /* @__PURE__ */ new Map();
+      for (let k = 1; k < runPts.length; k++) {
+        const i = idxOf.get(runPts[k]);
+        const age = Math.min(BUCKETS - 1, Math.floor((i - 1) / Math.max(1, n - 1) * BUCKETS));
+        const key = (motions ? motions[i] : "") + "|" + age;
+        if (!buckets.has(key)) buckets.set(key, []);
+        const arc = hopArc([runPts[k - 1].lat, runPts[k - 1].lon], [runPts[k].lat, runPts[k].lon], samples);
+        stat.vertices += arc.length;
+        buckets.get(key).push(arc);
+      }
+      buckets.forEach((lines, key) => {
+        const [motion, ageStr] = key.split("|");
+        L2.polyline(lines, lineStyle(motion, +ageStr)).addTo(dyn);
+        stat.lines++;
+      });
+    }
+    const radius = n > 5e3 ? 3 : 5;
+    function drawPad(p) {
+      const i = idxOf.get(p);
+      const fade = n > 1 ? i / (n - 1) : 1;
+      const c = pointClass(p);
+      const odd = c.coarse || c.nonGps;
+      const pad = L2.circleMarker([p.lat, p.lon], odd ? { radius, color: "#6b7280", weight: 1.5, dashArray: "2 2", fillColor: "#ffffff", fillOpacity: 0.15, opacity: 0.8 } : { radius, color: style.stroke, weight: 1, fillColor: style.pad, fillOpacity: 0.35 + 0.65 * fade, opacity: 0.4 + 0.6 * fade }).bindTooltip(o.label(p), { direction: "top", offset: [0, -6] });
+      if (o.onPadClick) pad.on("click", () => o.onPadClick(p));
+      pad.addTo(dyn);
+      stat.pads++;
+    }
+    function render() {
+      dyn.clearLayers();
+      stat.vertices = 0;
+      stat.pads = 0;
+      stat.lines = 0;
+      if (n <= STATIC_MAX_POINTS) {
+        runs.forEach((r) => drawLines(r, 10));
+        pts.forEach(drawPad);
+        return;
+      }
+      const detail = map2.getZoom() >= DETAIL_ZOOM;
+      const view = map2.getBounds().pad(0.25);
+      const inView = (p) => view.contains([p.lat, p.lon]);
+      const shown = [];
+      runs.forEach((r) => {
+        let use = r;
+        if (!detail) use = r._simp || (r._simp = simplifyIndices(r, SIMPLIFY_TOLERANCE_M).map((k) => r[k]));
+        const vis = use.map(inView);
+        const part = [];
+        for (let k = 0; k < use.length; k++) {
+          const touches = vis[k] || k > 0 && vis[k - 1] || k < use.length - 1 && vis[k + 1];
+          if (touches) part.push(use[k]);
+          else if (part.length) {
+            drawLines(part.slice(), detail ? 6 : 4);
+            part.length = 0;
+          }
+          if (vis[k]) shown.push(use[k]);
+        }
+        if (part.length) drawLines(part, detail ? 6 : 4);
+      });
+      const step = shown.length > MAX_PADS_IN_VIEW ? shown.length / MAX_PADS_IN_VIEW : 1;
+      for (let k = 0; k < shown.length; k += step) drawPad(shown[Math.floor(k)]);
+    }
+    let timer = null;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(render, 80);
+    };
+    if (n > STATIC_MAX_POINTS) {
+      layer.on("add", () => {
+        map2.on("moveend zoomend", schedule);
+        schedule();
+      });
+      layer.on("remove", () => {
+        clearTimeout(timer);
+        map2.off("moveend zoomend", schedule);
+      });
+    }
+    if (n <= STATIC_MAX_POINTS || map2.hasLayer(layer)) render();
+    return { gaps, update: render, stats: () => ({ ...stat, n, gaps: gaps.length }) };
+  }
+
   // src/phase-accuracy.mjs
   function median(arr) {
     const a = arr.filter((v) => typeof v === "number" && isFinite(v)).sort((x, y) => x - y);
@@ -520,13 +784,14 @@
   function drawOverlay(dir, sets) {
     const old = overlays.get(dir);
     if (old && map.hasLayer(old.layer)) map.removeLayer(old.layer);
-    const pts = toPtsLocal(applyRange(sets).filtered);
+    const pts = toPtsLocal(applyRange(sets).filtered, rangeNumbers(sets.filtered));
     const layer = L.layerGroup();
     if (pts.length) {
       const st = deviceStyle(dir);
-      addHopTrace(layer, pts, null, st);
-      const last = pts[pts.length - 1];
-      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(`<b>${escHtml(deviceLabel(dir))}</b><br>${seenHtml(last)}`).addTo(layer);
+      addHopTrace2(layer, pts, null, st);
+      const cur = currentPosition(pts, showAllPts);
+      const last = cur.point;
+      L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).bindPopup(currentMarkerHtml(cur, escHtml(deviceLabel(dir)))).addTo(layer);
     }
     overlays.set(dir, { layer, sets, pts });
     if (appMode === "murena" && !hiddenDevices.has(dir)) layer.addTo(map);
@@ -694,73 +959,28 @@
     const el = marker && marker.getElement && marker.getElement();
     if (el) el.classList.toggle("hop", !!on);
   }
-  function hopArc(a, b, n) {
-    const k = Math.cos((a[0] + b[0]) / 2 * Math.PI / 180) || 1;
-    const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
-    const len = Math.hypot(dx, dy);
-    if (len === 0) return [a, b];
-    let px = -dy / len, py = dx / len;
-    if (py < 0 || py === 0 && px < 0) {
-      px = -px;
-      py = -py;
-    }
-    const h = 0.28 * len;
-    const c = [(a[0] + b[0]) / 2 + py * h, (a[1] + b[1]) / 2 + px * h / k];
-    const out = [];
-    for (let i = 0; i <= n; i++) {
-      const t2 = i / n, u = 1 - t2;
-      out.push([u * u * a[0] + 2 * u * t2 * c[0] + t2 * t2 * b[0], u * u * a[1] + 2 * u * t2 * c[1] + t2 * t2 * b[1]]);
-    }
-    return out;
-  }
   var MOTION_COLORS = { stopped: "#c98a0b", walking: "#2e8b57", vehicle: "#2b6a96" };
   var colorByMotion = false;
-  function motionsOf(pts) {
-    let prev = "unknown";
-    return pts.map((p) => {
-      const m = p.f.properties?.movement;
-      if (m) prev = m;
-      return prev;
+  var showAllPts = false;
+  function padLabel(p) {
+    const props = p.f.properties || {};
+    const c = pointClass(p);
+    return "#" + p.num + (p.ts ? " " + fmtTs(p.dts || p.ts) : "") + (props.accuracy_m ? ` \xB1${Math.round(props.accuracy_m)} m` : "") + (c.nonGps ? ` (${props.provider}, not GPS)` : "") + (c.coarse ? " (coarse)" : "");
+  }
+  function addHopTrace2(layer, pts, onPadClick, style = DEVICE_STYLES[0], byMotion = false) {
+    return addHopTrace(L, map, layer, drawnPoints(pts, showAllPts), {
+      style,
+      byMotion,
+      motionColors: MOTION_COLORS,
+      onPadClick,
+      label: padLabel
     });
   }
-  function addHopTrace(layer, pts, onPadClick, style = DEVICE_STYLES[0], byMotion = false) {
-    const n = pts.length;
-    const BUCKETS = 6;
-    const samples = n > 3e3 ? 4 : 10;
-    const motions = byMotion ? motionsOf(pts) : null;
-    const buckets = /* @__PURE__ */ new Map();
-    for (let i = 1; i < n; i++) {
-      const age = Math.min(BUCKETS - 1, Math.floor((i - 1) / Math.max(1, n - 1) * BUCKETS));
-      const key = (motions ? motions[i] : "") + "|" + age;
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(hopArc([pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon], samples));
-    }
-    buckets.forEach((lines, key) => {
-      const [motion, ageStr] = key.split("|");
-      const b = +ageStr;
-      L.polyline(lines, {
-        color: motions && MOTION_COLORS[motion] || style.arc,
-        weight: 3,
-        dashArray: "2 7",
-        lineCap: "round",
-        opacity: 0.3 + 0.7 * (b / (BUCKETS - 1)),
-        interactive: false
-      }).addTo(layer);
-    });
-    const radius = n > 5e3 ? 3 : 5;
-    pts.forEach((p, i) => {
-      const fade = n > 1 ? i / (n - 1) : 1;
-      const pad = L.circleMarker([p.lat, p.lon], {
-        radius,
-        color: style.stroke,
-        weight: 1,
-        fillColor: style.pad,
-        fillOpacity: 0.35 + 0.65 * fade,
-        opacity: 0.4 + 0.6 * fade
-      }).bindTooltip((p.ts ? fmtTs(p.dts || p.ts) : "") + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : ""), { direction: "top", offset: [0, -6] });
-      if (onPadClick) pad.on("click", () => onPadClick(i));
-      pad.addTo(layer);
-    });
+  function currentMarkerHtml(cur, title) {
+    const p = cur.point;
+    const acc = p.f.properties?.accuracy_m;
+    const ni = cur.newerIgnored;
+    return `<b>${title}</b> #${p.num}<br>${seenHtml(p)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : "") + (ni ? `<br><i>A newer, less precise fix (#${ni.num}, ${fmtTs(ni.dts || ni.ts)}${ni.f.properties?.accuracy_m ? `, \xB1${Math.round(ni.f.properties.accuracy_m)} m` : ""}) is not shown.</i>` : "");
   }
   function updateEmptyState() {
     const el = $("emptyState");
@@ -901,14 +1121,19 @@
   function escHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
-  function toPtsLocal(features) {
-    return (features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => {
+  function toPtsLocal(features, numOf) {
+    const pts = sortByTime((features || []).filter((f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)).map((f) => {
       const raw = f.properties?.timestamp;
       const t2 = typeof raw === "number" ? raw : Date.parse(raw || "") || 0;
       const ts = typeof raw === "number" ? new Date(raw).toISOString() : String(raw || "");
       const dts = f.properties?.replaced_timestamp || ts;
       return { f, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], ts, dts, t: t2, fix: lastFixIso(f.properties) };
-    }).sort((a, b) => a.t - b.t || a.ts.localeCompare(b.ts));
+    }));
+    numberPoints(pts);
+    if (numOf) pts.forEach((p) => {
+      if (numOf.has(p.f)) p.num = numOf.get(p.f);
+    });
+    return pts;
   }
   var selCircle = null;
   function setSelCircle(p) {
@@ -1035,7 +1260,7 @@ ${rBlocks.join(",\n")}
       map.removeLayer(stepMarker);
       stepMarker = null;
     }
-    stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? "#dc2626" : "#f59e0b", weight: 3, fillColor: rejected ? "#dc2626" : "#f59e0b", fillOpacity: 0.9 }).addTo(map).bindTooltip(`${stepIdx + 1}/${pts.length} \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 REJECTED" : "") + (viewMode === "raw" && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ""), { direction: "top" });
+    stepMarker = L.circleMarker([p.lat, p.lon], { radius: 9, color: rejected ? "#dc2626" : "#f59e0b", weight: 3, fillColor: rejected ? "#dc2626" : "#f59e0b", fillOpacity: 0.9 }).addTo(map).bindTooltip(`#${p.num} \u2014${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? ` \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 REJECTED" : "") + (viewMode === "raw" && provGroups.get(p.ts)?.length ? ` (+${provGroups.get(p.ts).length} provisional)` : ""), { direction: "top" });
     setSelCircle(p);
     document.querySelectorAll(".gj-point.active").forEach((e) => e.classList.remove("active"));
     const attr = viewMode === "raw" ? "data-ridx" : "data-idx";
@@ -1046,7 +1271,7 @@ ${rBlocks.join(",\n")}
       el.scrollIntoView({ block: "center" });
     }
     renderPointInfo(p, rejected);
-    setStatus(`Point ${stepIdx + 1}/${pts.length} (${viewMode}) \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 rejected by the filter" : ""), rejected ? "err" : "ok");
+    setStatus(`Point #${p.num} (${stepIdx + 1}/${pts.length}, ${viewMode}) \u2014 ${fmtTs(p.dts || p.ts)}` + (p.f.properties?.accuracy_m ? `, accuracy \xB1${Math.round(p.f.properties.accuracy_m)} m` : "") + (rejected ? " \u2014 rejected by the filter" : ""), rejected ? "err" : "ok");
     if (selCircle) map.flyToBounds(selCircle.getBounds().pad(0.2), { maxZoom: 18 });
     else map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
   }
@@ -1063,6 +1288,7 @@ ${rBlocks.join(",\n")}
     const isTs = (k, v) => /timestamp|time|date/i.test(k) && typeof v === "string" && !isNaN(Date.parse(v));
     const rows = Object.entries(props).map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${isTs(k, v) ? escHtml(fmtTs(v)) : escHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</td></tr>`);
     if (!rows.length) rows.push('<tr><td colspan="2" class="hint">(no properties)</td></tr>');
+    if (p.num) rows.unshift(`<tr><td>number</td><td>#${p.num} (by time, 1-based)</td></tr>`);
     const pts = currentStepPts();
     let phaseLine = "";
     const mv = props.movement;
@@ -1214,11 +1440,12 @@ ${rBlocks.join(",\n")}
     startReplay(pts);
     traceLayer = L.layerGroup();
     const latlngs = pts.map((p) => [p.lat, p.lon]);
-    addHopTrace(traceLayer, pts, null, DEVICE_STYLES[0], colorByMotion);
-    const last = pts[pts.length - 1];
+    addHopTrace2(traceLayer, pts, null, DEVICE_STYLES[0], colorByMotion);
+    const cur = currentPosition(pts, showAllPts);
+    const last = cur.point;
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(), keyboard: false }).addTo(traceLayer);
-    marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+    marker.bindPopup(currentMarkerHtml(cur, "Current position"));
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: "#2e8b57", opacity: 0.35, fillOpacity: 0.06 }).addTo(traceLayer);
     traceLayer.addTo(map);
     updateEmptyState();
@@ -1243,6 +1470,10 @@ ${rBlocks.join(",\n")}
       return Number.isFinite(t2) && (rangeFrom == null || t2 >= rangeFrom) && (rangeTo == null || t2 <= rangeTo);
     };
     return { filtered: sets.filtered.filter(keep), raw: (sets.raw || []).filter(keep) };
+  }
+  function rangeNumbers(allFeatures) {
+    if (rangeFrom == null && rangeTo == null) return null;
+    return new Map(toPtsLocal(allFeatures).map((p) => [p.f, p.num]));
   }
   var toLocalInput = (ms) => {
     const d = new Date(ms - new Date(ms).getTimezoneOffset() * 6e4);
@@ -1297,8 +1528,8 @@ ${rBlocks.join(",\n")}
     clearTrace();
     lastSets = allSets;
     showFolders();
-    filteredPtsArr = toPtsLocal(sets.filtered);
-    rawPtsArr = toPtsLocal(sets.raw || []);
+    filteredPtsArr = toPtsLocal(sets.filtered, rangeNumbers(allSets.filtered));
+    rawPtsArr = toPtsLocal(sets.raw || [], rangeNumbers(allSets.raw || []));
     filteredTsSet = new Set(filteredPtsArr.map((p) => p.ts));
     computeRejectedCauses();
     buildRawNav();
@@ -1326,11 +1557,12 @@ ${rBlocks.join(",\n")}
     if (filteredPts.length) {
       const latlngs = filteredPts.map((p) => [p.lat, p.lon]);
       const st = appMode === "murena" && activeStore ? deviceStyle(activeStore) : DEVICE_STYLES[0];
-      addHopTrace(filteredLayer, filteredPts, (i) => userStepTo(i), st, colorByMotion);
-      const last = filteredPts[filteredPts.length - 1];
+      addHopTrace2(filteredLayer, filteredPts, (p) => userStepTo(filteredPtsArr.indexOf(p)), st, colorByMotion);
+      const cur = currentPosition(filteredPts, showAllPts);
+      const last = cur.point;
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
-      marker.bindPopup(`<b>Current position</b><br>${seenHtml(last)}` + (acc ? `<br>accuracy \xB1${Math.round(acc)} m` : ""));
+      marker.bindPopup(currentMarkerHtml(cur, "Current position"));
       if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
@@ -1503,10 +1735,10 @@ ${rBlocks.join(",\n")}
     show("murena");
   }
   function haversineM(lat1, lon1, lat2, lon2) {
-    const R = 6371e3, rad = Math.PI / 180;
-    const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.asin(Math.sqrt(a));
+    const R2 = 6371e3, rad2 = Math.PI / 180;
+    const dLat = (lat2 - lat1) * rad2, dLon = (lon2 - lon1) * rad2;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad2) * Math.cos(lat2 * rad2) * Math.sin(dLon / 2) ** 2;
+    return 2 * R2 * Math.asin(Math.sqrt(a));
   }
   function statsOf(arr) {
     const a = arr.filter((v) => typeof v === "number" && isFinite(v));
@@ -2479,11 +2711,20 @@ ${rBlocks.join(",\n")}
     await refreshScan();
   };
   $("rejectedToggle").onclick = () => setRejectedVisible(!rejectedOn);
+  $("showAllPtsToggle").onclick = () => {
+    showAllPts = !showAllPts;
+    $("showAllPtsToggle").classList.toggle("on", showAllPts);
+    $("showAllPtsToggle").setAttribute("aria-pressed", String(showAllPts));
+    redrawInPlace();
+  };
   $("motionColorToggle").onclick = () => {
     colorByMotion = !colorByMotion;
     $("motionColorToggle").classList.toggle("on", colorByMotion);
     $("motionColorToggle").setAttribute("aria-pressed", String(colorByMotion));
     $("motionLegend").hidden = !colorByMotion;
+    redrawInPlace();
+  };
+  function redrawInPlace() {
     const c = map.getCenter(), z = map.getZoom();
     const keepFollow = followPosition;
     followPosition = false;
@@ -2491,7 +2732,7 @@ ${rBlocks.join(",\n")}
     else if (filteredPtsArr.length && appMode === "import") drawFeatures(filteredPtsArr.map((q) => q.f));
     followPosition = keepFollow;
     map.setView(c, z, { animate: false });
-  };
+  }
   $("downloadGeojson").onclick = downloadGeojson;
   function toggleDock(cls) {
     document.body.classList.toggle(cls);

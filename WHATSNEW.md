@@ -6,10 +6,15 @@ Per-release novelties, by category. Newest first.
 
 ### Fixes
 
+- No more straight line through a hole in the data (V-F1): when two consecutive points are more than 10 minutes apart, or the speed between them is implausible (above 55 m/s over more than 200 m), they are not joined by a hop; a grey long-dash line is drawn instead and its hover text says "No data for 20 min (13.2 km between #812 and #813)"
+- Points are drawn and numbered in time order, so out-of-order points no longer zigzag (V-F2)
+- Points the phone did not measure with GPS (provider network or fused) and coarse points (accuracy above 100 m) are hidden by default (V-F3); the new button "Show non-GPS / coarse points" draws them as grey hollow dashed pads. The "current position" is the latest usable point: a newer but worse fix is never promoted, and its popup says so (F8-4)
+- Point numbers (#N) now appear on the map tooltips, in the current-position popup, in the point details and in the status line: 1-based, by time, the same as the phone; they stay those of the whole trace when a date range or the hidden points reduce what is drawn (V-F6)
 - CI e2e contrast audit no longer flags invisible (opacity 0) Leaflet tooltips; threshold unchanged for visible text (test only)
 
 ### Improvements
 
+- Big traces stay fast (V-F4): above 1,500 points the line is simplified (about 10 m) when zoomed out and shows every point from zoom 16, and only the points of the visible area are drawn (at most 1,500 pads at once). Synthetic 30 days (25,000 points), hidden Electron window: showing the trace took about 1.2 s and 25,000 map elements before, now about 1 ms plus a 70 to 125 ms redraw after each pan or zoom with about 1,500 elements. Benchmark: `scripts/bench-trace.cjs`
 - When the phone unpairs this desktop, the viewer now forgets that phone by itself (its key, cached trace and pairing record; other phones are untouched) and shows "This phone unpaired this desktop; its data was removed. Pair again with the link button". Only when the unpair is certain (the sealed file is gone and a direct request answers 404), never on a network error or a transient failure. Advanced > "Forget this phone" still works
 
 - Pairing uses the browser's native X25519 (WebCrypto); the hand-written `src/x25519.mjs` is gone. Same wire format: the RFC 7748 and PAIRING-V2 section 13 vector tests pass unchanged, and the e2e pairing passes
