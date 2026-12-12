@@ -6,6 +6,11 @@
  * be imported and analysed locally.
  */
 import { unsealKeystore, traceSets } from './decrypt.js';
+import {
+  KIND_REQUEST, KIND_STATUS, WATCH_FILE, STATUS_FILE, LEASE_MS, MIN_WRITE_GAP_MS, POLL_WATCHING_MS, POLL_IDLE_MS,
+  sealWatchFile, openWatchFile, buildRequest, newLease, leaseStart, leaseWritten, leaseStop, leaseTick, leaseView, answerFor, pickStatus, watchFix,
+} from './watch-request.mjs';
+import { fmtClock, fmtSpan } from './clock-text.mjs';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
 import { sortByTime, numberPoints, pointClass, drawnPoints, currentPosition } from './trace-display.mjs';
@@ -316,10 +321,12 @@ async function showStore(storePath) {
   const changed = sealedSets !== entry.sets;
   sealedMeta = entry.env;
   sealedSets = entry.sets;
+  lastNewsMs = newsTimeOf(entry, file);
   deviceInfo.set(storePath, { env: entry.env });
   if (changed || !traceLayer) drawTraceSets(sealedSets); // redraw also after a mode switch cleared the map
   setDevTitle('🐸 ' + deviceTitle(storePath));
   setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? 'raw stays on the phone' : 'raw ' + sealedSets.raw.length + ' pt(s)'} — ${snapshotText(entry, file)}`, 'ok');
+  renderStatusBox();
 }
 
 
@@ -602,6 +609,7 @@ function clearTrace() {
   if (traceLayer) { map.removeLayer(traceLayer); traceLayer = null; }
   if (rawLayerRef) { map.removeLayer(rawLayerRef); rawLayerRef = null; }
   if (window._rejectedLayer) { map.removeLayer(window._rejectedLayer); window._rejectedLayer = null; }
+  removeWatchMarker();
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
   if (selCircle) { map.removeLayer(selCircle); selCircle = null; }
   if (window._traceLayerControl) { map.removeControl(window._traceLayerControl); window._traceLayerControl = null; }
@@ -2004,7 +2012,7 @@ function setStatus(msg, cls) {
   s.className = 'status ' + (cls || '');
 }
 
-$('refreshBtn').onclick = refreshScan;
+$('refreshBtn').onclick = () => { forcePoll = true; refreshScan(); };
 $('backupFile').onchange = (e) => { const f = e.target.files[0]; if (f) importBackup(f); };
 
 /* ---------- advanced menu: compare phones ---------- */
@@ -2562,6 +2570,170 @@ $('forgetSecretBtn').onclick = async () => {
   await refreshScan();
   setStatus('Saved account forgotten: the pairing key and the Murena login were removed from this computer.', 'ok');
 };
+
+/* ---------- V-F7: watch request, status.sealed polling, fresh position ----------
+ * Contracts: hopmap docs/WATCH-REQUEST.md (the request) and STATUS-REPORT.md (the answer). Solo mode only: the
+ * request is a file sealed with the viewer passphrase of the phone; group mode is phone-side. Timing rules
+ * live in src/watch-request.mjs (unit-tested). Nothing here logs the passphrase, a file name with its content,
+ * or a position. */
+const deviceIdOf = (dir) => dir.split('/').pop();
+const watch = { dir: null, lease: newLease(), lastTryAt: 0, notice: '' };
+const statusCache = new Map();   // dir -> { etag, status, lastPollAt }
+let forcePoll = false;           // the Refresh button asks for a status read right now
+let statusBusy = false;
+let watchMarker = null;          // the fresh position of a watch answer
+let lastNewsMs = 0;              // when the active phone's trace was last uploaded
+
+function newsTimeOf(entry, file) {
+  const env = entry.env;
+  const base = Date.parse(env && env.exportedAt) || Date.parse(file.mtime) || 0;
+  const deltas = entry.deltas.map((d) => Date.parse(d.exportedAt || '')).filter(Number.isFinite);
+  return Math.max(base, ...deltas);
+}
+
+const watchPath = (dir) => dir + '/' + WATCH_FILE;
+
+async function watchWrite() {
+  const dir = watch.dir, pr = pairingFor(dir);
+  if (!pr) throw new Error('not paired');
+  watch.lastTryAt = Date.now();
+  const req = buildRequest(Date.now(), watch.lease.lastIssuedAt);
+  const bytes = await sealWatchFile(KIND_REQUEST, req, pr.passphrase, deviceIdOf(dir));
+  const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(watchPath(dir)), { method: 'PUT', body: bytes });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  watch.lease = leaseWritten(watch.lease, Date.now(), req);
+}
+
+/** Best effort: the phone treats a missing file as the end of the lease; if it fails the lease just expires. */
+async function watchDelete(dir, keepalive = false) {
+  try { await apiFetch('/api/webdav/file?path=' + encodeURIComponent(watchPath(dir)), { method: 'DELETE', keepalive }); } catch (e) { /* lease expires by itself */ }
+}
+
+async function watchStopNow(reason) {
+  const r = leaseStop(watch.lease, reason);
+  watch.lease = r.st;
+  if (r.action === 'delete') await watchDelete(watch.dir);
+}
+
+/** Reads status.sealed with a conditional GET (If-None-Match / ETag); keeps the highest seq. */
+async function pollStatus(dir) {
+  const pr = pairingFor(dir);
+  const c = statusCache.get(dir) || { etag: null, status: null, lastPollAt: 0 };
+  c.lastPollAt = Date.now();
+  statusCache.set(dir, c);
+  if (!pr) return;
+  try {
+    const r = await apiFetch('/api/webdav/file?path=' + encodeURIComponent(dir + '/' + STATUS_FILE), { cache: 'no-store', headers: c.etag ? { 'If-None-Match': c.etag } : {} });
+    if (r.status === 304) return;
+    if (r.status === 404) { c.status = null; c.etag = null; return; }   // old phone, or the phone cleaned up
+    if (!r.ok) return;                                                   // network trouble: keep what we know
+    const obj = await openWatchFile(new Uint8Array(await r.arrayBuffer()), KIND_STATUS, pr.passphrase, deviceIdOf(dir));
+    c.etag = r.headers.get('ETag') || null;
+    if (obj) c.status = pickStatus(c.status, obj);                       // unreadable / foreign file: ignored
+  } catch (e) { /* offline: try again next time */ }
+}
+
+const statusOf = (dir) => (statusCache.get(dir) || {}).status || null;
+
+function removeWatchMarker() {
+  if (watchMarker) { map.removeLayer(watchMarker); watchMarker = null; }
+}
+
+/** The fresh position of a watch answer, while it is newer than everything the trace shows. */
+function updateWatchMarker(dir, status) {
+  const fix = dir === activeStore ? watchFix(status) : null;
+  const lastPt = sealedSets && sealedSets.filtered.length ? Math.max(...sealedSets.filtered.map((f) => Date.parse(f.properties && f.properties.timestamp)).filter(Number.isFinite)) : 0;
+  if (!fix || fix.t <= lastPt || appMode !== 'murena' || mainHidden()) { removeWatchMarker(); return; }
+  if (watchMarker && watchMarker._fixT === fix.t) return;
+  removeWatchMarker();
+  const st = deviceStyle(dir);
+  const acc = fix.accM ? `, ±${Math.round(fix.accM)} m` : '';
+  const g = L.layerGroup();
+  const m = L.marker([fix.lat, fix.lon], { icon: frogIcon(st), keyboard: false }).addTo(g);
+  m.bindPopup(`<b>${escHtml(t('watch_fix_title'))}</b><br>${escHtml(t('watch_fix_popup', { at: fmtClock(fix.t), acc }))}`);
+  if (fix.accM) L.circle([fix.lat, fix.lon], { radius: fix.accM, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(g);
+  g.addTo(map);
+  g._fixT = fix.t;
+  watchMarker = g;
+  if (followPosition) map.panTo([fix.lat, fix.lon]);
+}
+
+function watchLineText(view) {
+  const now = Date.now();
+  switch (view.name) {
+    case 'sent': return t('watch_sent', { at: fmtClock(view.sentAt, now), every: fmtSpan(5 * 60000) }) + ' ' + t('watch_slow');
+    case 'answered': return t('watch_answered', { at: fmtClock(view.answeredAt || view.sentAt, now) }) + ' ' + t('watch_until', { until: fmtClock(view.until, now) });
+    case 'no_answer': return t('watch_no_answer', { minutes: Math.round(LEASE_MS / 60000) });
+    case 'refused': return t('watch_refused');
+    case 'rate_limited': return t('watch_rate_limited');
+    case 'expired': return t('watch_expired');
+    case 'stopped': return t('watch_stopped');
+    default: return '';
+  }
+}
+
+function renderStatusBox() {
+  const box = $('phoneStatus');
+  const dir = activeStore;
+  const show = appMode === 'murena' && davConnected && !!dir && !!pairingFor(dir);
+  box.hidden = !show;
+  if (!show) { removeWatchMarker(); return; }
+  const status = statusOf(dir);
+  const mine = watch.dir === dir;
+  const answer = mine ? answerFor(watch.lease, status) : null;
+  const view = mine ? leaseView(watch.lease, Date.now(), answer) : { name: 'idle' };
+  $('watchLine').textContent = watch.notice || watchLineText(view);
+  const btn = $('watchBtn');
+  const on = mine && watch.lease.active;
+  btn.textContent = '📍 ' + t(on ? 'watch_button_stop' : 'watch_button');
+  btn.setAttribute('aria-pressed', String(on));
+  btn.title = t('watch_button_hint');
+  updateWatchMarker(dir, status);
+}
+
+/** Every 5 s: stop a request that lost its phone, poll the status when due, renew or end the lease, redraw. */
+async function statusTick() {
+  if (statusBusy) return;
+  statusBusy = true;
+  try {
+    const dir = activeStore;
+    const usable = appMode === 'murena' && davConnected && !!dir && !!pairingFor(dir);
+    if (watch.lease.active && (!usable || watch.dir !== dir)) await watchStopNow('stopped'); // another phone, import mode, signed out
+    if (usable) {
+      const c = statusCache.get(dir) || { lastPollAt: 0 };
+      const every = watch.lease.active ? POLL_WATCHING_MS : POLL_IDLE_MS;
+      const now = Date.now();
+      if ((forcePoll && now - c.lastPollAt >= 4000) || now - c.lastPollAt >= every) { forcePoll = false; await pollStatus(dir); }
+      if (watch.lease.active) {
+        const r = leaseTick(watch.lease, Date.now(), answerFor(watch.lease, statusOf(dir)));
+        watch.lease = r.st;
+        if (r.action === 'delete') await watchDelete(watch.dir);
+        else if (r.action === 'write' && Date.now() - watch.lastTryAt >= MIN_WRITE_GAP_MS) {
+          try { await watchWrite(); watch.notice = ''; } catch (e) { watch.notice = t('watch_write_failed'); }
+        }
+      }
+    }
+    renderStatusBox();
+  } finally { statusBusy = false; }
+}
+
+$('watchBtn').onclick = async () => {
+  const dir = activeStore;
+  if (watch.lease.active && watch.dir === dir) { watch.notice = ''; await watchStopNow('stopped'); renderStatusBox(); return; }
+  if (!dir || !pairingFor(dir)) return;
+  const r = leaseStart(watch.lease, Date.now());
+  if (r.tooSoon) { watch.notice = t('watch_too_soon'); renderStatusBox(); return; }
+  watch.notice = '';
+  watch.dir = dir;
+  watch.lease = r.st;
+  try { await watchWrite(); } catch (e) { watch.lease = { ...newLease(), lastIssuedAt: watch.lease.lastIssuedAt, lastWriteAt: watch.lease.lastWriteAt }; watch.notice = t('watch_write_failed'); }
+  const c = statusCache.get(dir); if (c) c.lastPollAt = Date.now(); // the first status read comes in 30 s
+  renderStatusBox();
+};
+
+setInterval(statusTick, 5000);
+// Closing the window ends the request (best effort; the phone also ends it at the lease end).
+window.addEventListener('pagehide', () => { if (watch.lease.active && watch.dir) { watchDelete(watch.dir, true); } });
 
 boot();
 // Note: startLive() is called by setupTabs() → show('murena'); no separate timer needed here.

@@ -137,6 +137,11 @@
   <aside id="rightDock">
     <div class="dock-head"><h2>Trace &amp; point</h2><button id="rightCollapse" class="collapse" title="Collapse panel" aria-label="Collapse right panel">▶</button></div>
     <div id="modeBadge" class="mode-badge">🐸 murena live</div>
+    <div id="phoneStatus" class="phone-status" hidden>
+      <p id="statusSentence" class="status-sentence" role="status" aria-live="polite"></p>
+      <p id="watchLine" class="watch-line" aria-live="polite"></p>
+      <button id="watchBtn" class="toggle" aria-pressed="false">📍 Request position now</button>
+    </div>
     <div class="dock-body">
       <div class="seg">
         <button id="modeFiltered" class="on">Filtered trace</button>

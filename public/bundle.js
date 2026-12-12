@@ -54,11 +54,159 @@
     throw new Error("Unknown sealed content (no trace)");
   }
 
-  // src/pairing.mjs
+  // src/watch-request.mjs
   var enc = new TextEncoder();
-  var LABEL = enc.encode("HopMap-pair-v2");
-  var LABEL_KEYS = enc.encode("HopMap-pair-v2 keys");
-  var LABEL_SAS = enc.encode("HopMap-pair-v2 sas");
+  var dec = new TextDecoder();
+  var MAGIC2 = "HMW1";
+  var KIND_REQUEST = 1;
+  var KIND_STATUS = 2;
+  var WATCH_FILE = "watch.req";
+  var STATUS_FILE = "status.sealed";
+  var HKDF_SALT = "HopMap-watch-v1";
+  var INFO_PREFIX = { [KIND_REQUEST]: "watch.req|", [KIND_STATUS]: "status.sealed|" };
+  var PAD_BLOCK = 256;
+  var LEASE_MS = 6e5;
+  var RENEW_WHEN_LEFT_MS = LEASE_MS / 2;
+  var MIN_WRITE_GAP_MS = 6e4;
+  var SESSION_MAX_MS = 30 * 6e4;
+  var POLL_WATCHING_MS = 3e4;
+  var POLL_IDLE_MS = 6e4;
+  var hexOf = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  async function aesKey(passphrase, kind, deviceId, usage, subtle) {
+    const base = await subtle.importKey("raw", enc.encode(passphrase), "HKDF", false, ["deriveKey"]);
+    return subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode(HKDF_SALT), info: enc.encode(INFO_PREFIX[kind] + deviceId) },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      [usage]
+    );
+  }
+  function aadOf(kind, deviceId) {
+    const id = enc.encode(deviceId);
+    const out = new Uint8Array(MAGIC2.length + 1 + id.length);
+    out.set(enc.encode(MAGIC2), 0);
+    out[MAGIC2.length] = kind;
+    out.set(id, MAGIC2.length + 1);
+    return out;
+  }
+  function padJson(obj) {
+    const base = JSON.stringify({ ...obj, _pad: "" });
+    const n = enc.encode(base).length;
+    const fill = (PAD_BLOCK - n % PAD_BLOCK) % PAD_BLOCK;
+    return JSON.stringify({ ...obj, _pad: " ".repeat(fill) });
+  }
+  async function sealWatchFile(kind, obj, passphrase, deviceId, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), pad = true } = {}) {
+    if (!INFO_PREFIX[kind]) throw new Error("unknown kind");
+    const nonce = random(12);
+    const key = await aesKey(passphrase, kind, deviceId, "encrypt", subtle);
+    const text = pad ? padJson(obj) : JSON.stringify(obj);
+    const ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aadOf(kind, deviceId) }, key, enc.encode(text)));
+    const out = new Uint8Array(4 + 1 + 12 + ct.length);
+    out.set(enc.encode(MAGIC2), 0);
+    out[4] = kind;
+    out.set(nonce, 5);
+    out.set(ct, 17);
+    return out;
+  }
+  async function openWatchFile(bytes, kind, passphrase, deviceId, { subtle = globalThis.crypto.subtle } = {}) {
+    try {
+      const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (b.length < 17 + 16) return null;
+      if (dec.decode(b.subarray(0, 4)) !== MAGIC2 || b[4] !== kind) return null;
+      const key = await aesKey(passphrase, kind, deviceId, "decrypt", subtle);
+      const pt = await subtle.decrypt({ name: "AES-GCM", iv: b.subarray(5, 17), additionalData: aadOf(kind, deviceId) }, key, b.subarray(17));
+      const obj = JSON.parse(dec.decode(pt));
+      return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function buildRequest(nowMs, prevIssuedAt, { random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), leaseMs = LEASE_MS } = {}) {
+    const issuedAt = Math.max(nowMs, (Number.isFinite(prevIssuedAt) ? prevIssuedAt : 0) + 1);
+    return { v: 1, kind: "watch", req: hexOf(random(16)), issuedAt, expiresAt: issuedAt + leaseMs, from: "viewer" };
+  }
+  function newLease() {
+    return { active: false, sessionStart: 0, firstSentAt: 0, lastWriteAt: 0, lastIssuedAt: 0, leaseEnd: 0, reqs: [], end: null };
+  }
+  function leaseStart(st, nowMs) {
+    if (st.active) return { st, action: null };
+    if (st.lastWriteAt && nowMs - st.lastWriteAt < MIN_WRITE_GAP_MS) return { st: { ...st }, action: null, tooSoon: true };
+    return { st: { ...st, active: true, sessionStart: nowMs, firstSentAt: 0, reqs: [], end: null }, action: "write" };
+  }
+  function leaseWritten(st, nowMs, req) {
+    return { ...st, lastWriteAt: nowMs, lastIssuedAt: req.issuedAt, leaseEnd: req.expiresAt, firstSentAt: st.firstSentAt || nowMs, reqs: [...st.reqs, req.req].slice(-50) };
+  }
+  function leaseStop(st, reason = "stopped") {
+    if (!st.active) return { st, action: null };
+    return { st: { ...st, active: false, end: reason }, action: "delete" };
+  }
+  function answerFor(st, status) {
+    const w = status && status.watch;
+    if (!w || typeof w !== "object" || typeof w.req !== "string" || !st.reqs.includes(w.req)) return null;
+    return w;
+  }
+  function leaseTick(st, nowMs, answer) {
+    if (!st.active) return { st, action: null };
+    if (answer && answer.state === "refused") return leaseStop(st, "refused");
+    if (answer && answer.state === "rate_limited") return leaseStop(st, "rate_limited");
+    if (nowMs - st.sessionStart >= SESSION_MAX_MS) return leaseStop(st, "session_cap");
+    const answered = !!(answer && (answer.state === "active" || answer.answeredAt));
+    if (!answered && st.firstSentAt && nowMs - st.firstSentAt >= LEASE_MS) return leaseStop(st, "no_answer");
+    const left = st.leaseEnd - nowMs;
+    if (left < RENEW_WHEN_LEFT_MS && nowMs - st.lastWriteAt >= MIN_WRITE_GAP_MS) return { st, action: "write" };
+    return { st, action: null };
+  }
+  function leaseView(st, nowMs, answer) {
+    if (st.active) {
+      if (answer && (answer.state === "active" || answer.answeredAt)) return { name: "answered", answeredAt: answer.answeredAt || null, sentAt: st.firstSentAt, until: st.leaseEnd };
+      return { name: "sent", sentAt: st.firstSentAt, until: st.leaseEnd };
+    }
+    if (!st.end) return { name: "idle" };
+    if (st.end === "refused" || st.end === "rate_limited" || st.end === "no_answer") return { name: st.end, sentAt: st.firstSentAt };
+    if (st.end === "session_cap") return { name: "expired", sentAt: st.firstSentAt };
+    return { name: nowMs > st.leaseEnd ? "expired" : "stopped", sentAt: st.firstSentAt };
+  }
+  function pickStatus(current2, incoming) {
+    if (!incoming || typeof incoming !== "object" || incoming.v !== 1 || incoming.kind !== "status") return current2 || null;
+    if (!Number.isFinite(incoming.seq) || !Number.isFinite(incoming.at)) return current2 || null;
+    if (current2 && Number.isFinite(current2.seq) && incoming.seq < current2.seq) return current2;
+    return incoming;
+  }
+  function watchFix(status) {
+    const w = status && status.watch, f = status && status.fix;
+    if (!w || w.state !== "active" || !f) return null;
+    if (![f.t, f.lat, f.lon].every(Number.isFinite) || Math.abs(f.lat) > 90 || Math.abs(f.lon) > 180) return null;
+    return { t: f.t, lat: f.lat, lon: f.lon, accM: Number.isFinite(f.accM) ? f.accM : null };
+  }
+
+  // src/clock-text.mjs
+  var two = (n) => String(n).padStart(2, "0");
+  function fmtClock(ms, nowMs = Date.now()) {
+    if (!Number.isFinite(ms)) return "";
+    const d = new Date(ms), n = new Date(nowMs);
+    const hm = two(d.getHours()) + ":" + two(d.getMinutes());
+    const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+    return sameDay ? hm : two(d.getDate()) + "." + two(d.getMonth() + 1) + " " + hm;
+  }
+  function fmtSpan(ms, { approx = false } = {}) {
+    const v = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    const s = Math.round(v / 1e3);
+    let out;
+    if (s < 90) out = s + " s";
+    else if (v < 90 * 6e4) out = Math.round(v / 6e4) + " min";
+    else {
+      const m = Math.round(v / 6e4);
+      out = Math.floor(m / 60) + " h " + two(m % 60);
+    }
+    return (approx ? "~" : "") + out;
+  }
+
+  // src/pairing.mjs
+  var enc2 = new TextEncoder();
+  var LABEL = enc2.encode("HopMap-pair-v2");
+  var LABEL_KEYS = enc2.encode("HopMap-pair-v2 keys");
+  var LABEL_SAS = enc2.encode("HopMap-pair-v2 sas");
   var QR_PREFIX = "hopmap-pair:v2?";
   var PAIRING_FOLDER = "pairing";
   var VIEWER_SEALED_NAME = "keystore.sealed.viewer";
@@ -645,7 +793,25 @@
     "unpair.autoForgotten": "This phone unpaired this desktop; its data was removed. Pair again with the link button (\u{1F517}).",
     "unpair.unconfirmed": "The viewer copy of this phone could not be found on the server. If the phone unpaired this desktop, it will be removed here at the next refresh; otherwise check the connection.",
     "pair.err.clockBehind": "This computer's clock is about {minutes} min behind the server's: the phone refuses a code with a wrong time. Fix the date and time (enable automatic time) and try again.",
-    "pair.countdown": "This code expires in {time}"
+    "pair.countdown": "This code expires in {time}",
+    // V-F7: watch request (hopmap docs/WATCH-REQUEST.md, STATUS-REPORT.md section 5). PROPOSAL wording, owner decision q3 pending.
+    "watch_sent": "Request sent at {at}; the phone checks at the latest every {every}.",
+    "watch_answered": "Answered at {at}.",
+    "watch_no_answer": "No answer after {minutes} min. The phone may be asleep, offline or running an older version.",
+    "watch_refused": "This phone refuses watch requests (setting on the phone).",
+    "watch_rate_limited": "The phone limits how long it can be watched; try again later.",
+    // Viewer-only keys (not in the shared doc)
+    "watch_button": "Request position now",
+    "watch_button_stop": "Stop requesting",
+    "watch_button_hint": "Asks the phone for frequent updates for about 10 minutes (renewed while this window stays open). Nothing is sent in clear; the first answer can take a few minutes.",
+    "watch_slow": "Asked the phone for frequent updates; the first answer can take a few minutes.",
+    "watch_until": "Frequent updates until {until}.",
+    "watch_expired": "The request ended; the phone is back to its normal schedule.",
+    "watch_stopped": "Request withdrawn.",
+    "watch_too_soon": "Wait a minute before asking again.",
+    "watch_write_failed": "Could not send the request. Check the connection and try again.",
+    "watch_fix_title": "Position asked from the phone",
+    "watch_fix_popup": "At {at}{acc}."
   };
 
   // src/i18n/index.mjs
@@ -949,10 +1115,12 @@
     const changed = sealedSets !== entry.sets;
     sealedMeta = entry.env;
     sealedSets = entry.sets;
+    lastNewsMs = newsTimeOf(entry, file);
     deviceInfo.set(storePath, { env: entry.env });
     if (changed || !traceLayer) drawTraceSets(sealedSets);
     setDevTitle("\u{1F438} " + deviceTitle(storePath));
     setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? "raw stays on the phone" : "raw " + sealedSets.raw.length + " pt(s)"} \u2014 ${snapshotText(entry, file)}`, "ok");
+    renderStatusBox();
   }
   var hiddenDevices = /* @__PURE__ */ new Set();
   var deviceInfo = /* @__PURE__ */ new Map();
@@ -1203,6 +1371,7 @@
       map.removeLayer(window._rejectedLayer);
       window._rejectedLayer = null;
     }
+    removeWatchMarker();
     if (stepMarker) {
       map.removeLayer(stepMarker);
       stepMarker = null;
@@ -2468,7 +2637,10 @@ ${rBlocks.join(",\n")}
     s.textContent = msg;
     s.className = "status " + (cls || "");
   }
-  $("refreshBtn").onclick = refreshScan;
+  $("refreshBtn").onclick = () => {
+    forcePoll = true;
+    refreshScan();
+  };
   $("backupFile").onchange = (e) => {
     const f = e.target.files[0];
     if (f) importBackup(f);
@@ -3026,5 +3198,198 @@ ${rBlocks.join(",\n")}
     await refreshScan();
     setStatus("Saved account forgotten: the pairing key and the Murena login were removed from this computer.", "ok");
   };
+  var deviceIdOf = (dir) => dir.split("/").pop();
+  var watch = { dir: null, lease: newLease(), lastTryAt: 0, notice: "" };
+  var statusCache = /* @__PURE__ */ new Map();
+  var forcePoll = false;
+  var statusBusy = false;
+  var watchMarker = null;
+  var lastNewsMs = 0;
+  function newsTimeOf(entry, file) {
+    const env = entry.env;
+    const base = Date.parse(env && env.exportedAt) || Date.parse(file.mtime) || 0;
+    const deltas = entry.deltas.map((d) => Date.parse(d.exportedAt || "")).filter(Number.isFinite);
+    return Math.max(base, ...deltas);
+  }
+  var watchPath = (dir) => dir + "/" + WATCH_FILE;
+  async function watchWrite() {
+    const dir = watch.dir, pr = pairingFor(dir);
+    if (!pr) throw new Error("not paired");
+    watch.lastTryAt = Date.now();
+    const req = buildRequest(Date.now(), watch.lease.lastIssuedAt);
+    const bytes = await sealWatchFile(KIND_REQUEST, req, pr.passphrase, deviceIdOf(dir));
+    const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(watchPath(dir)), { method: "PUT", body: bytes });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    watch.lease = leaseWritten(watch.lease, Date.now(), req);
+  }
+  async function watchDelete(dir, keepalive = false) {
+    try {
+      await apiFetch("/api/webdav/file?path=" + encodeURIComponent(watchPath(dir)), { method: "DELETE", keepalive });
+    } catch (e) {
+    }
+  }
+  async function watchStopNow(reason) {
+    const r = leaseStop(watch.lease, reason);
+    watch.lease = r.st;
+    if (r.action === "delete") await watchDelete(watch.dir);
+  }
+  async function pollStatus(dir) {
+    const pr = pairingFor(dir);
+    const c = statusCache.get(dir) || { etag: null, status: null, lastPollAt: 0 };
+    c.lastPollAt = Date.now();
+    statusCache.set(dir, c);
+    if (!pr) return;
+    try {
+      const r = await apiFetch("/api/webdav/file?path=" + encodeURIComponent(dir + "/" + STATUS_FILE), { cache: "no-store", headers: c.etag ? { "If-None-Match": c.etag } : {} });
+      if (r.status === 304) return;
+      if (r.status === 404) {
+        c.status = null;
+        c.etag = null;
+        return;
+      }
+      if (!r.ok) return;
+      const obj = await openWatchFile(new Uint8Array(await r.arrayBuffer()), KIND_STATUS, pr.passphrase, deviceIdOf(dir));
+      c.etag = r.headers.get("ETag") || null;
+      if (obj) c.status = pickStatus(c.status, obj);
+    } catch (e) {
+    }
+  }
+  var statusOf = (dir) => (statusCache.get(dir) || {}).status || null;
+  function removeWatchMarker() {
+    if (watchMarker) {
+      map.removeLayer(watchMarker);
+      watchMarker = null;
+    }
+  }
+  function updateWatchMarker(dir, status) {
+    const fix = dir === activeStore ? watchFix(status) : null;
+    const lastPt = sealedSets && sealedSets.filtered.length ? Math.max(...sealedSets.filtered.map((f) => Date.parse(f.properties && f.properties.timestamp)).filter(Number.isFinite)) : 0;
+    if (!fix || fix.t <= lastPt || appMode !== "murena" || mainHidden()) {
+      removeWatchMarker();
+      return;
+    }
+    if (watchMarker && watchMarker._fixT === fix.t) return;
+    removeWatchMarker();
+    const st = deviceStyle(dir);
+    const acc = fix.accM ? `, \xB1${Math.round(fix.accM)} m` : "";
+    const g = L.layerGroup();
+    const m = L.marker([fix.lat, fix.lon], { icon: frogIcon(st), keyboard: false }).addTo(g);
+    m.bindPopup(`<b>${escHtml(t("watch_fix_title"))}</b><br>${escHtml(t("watch_fix_popup", { at: fmtClock(fix.t), acc }))}`);
+    if (fix.accM) L.circle([fix.lat, fix.lon], { radius: fix.accM, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(g);
+    g.addTo(map);
+    g._fixT = fix.t;
+    watchMarker = g;
+    if (followPosition) map.panTo([fix.lat, fix.lon]);
+  }
+  function watchLineText(view) {
+    const now = Date.now();
+    switch (view.name) {
+      case "sent":
+        return t("watch_sent", { at: fmtClock(view.sentAt, now), every: fmtSpan(5 * 6e4) }) + " " + t("watch_slow");
+      case "answered":
+        return t("watch_answered", { at: fmtClock(view.answeredAt || view.sentAt, now) }) + " " + t("watch_until", { until: fmtClock(view.until, now) });
+      case "no_answer":
+        return t("watch_no_answer", { minutes: Math.round(LEASE_MS / 6e4) });
+      case "refused":
+        return t("watch_refused");
+      case "rate_limited":
+        return t("watch_rate_limited");
+      case "expired":
+        return t("watch_expired");
+      case "stopped":
+        return t("watch_stopped");
+      default:
+        return "";
+    }
+  }
+  function renderStatusBox() {
+    const box = $("phoneStatus");
+    const dir = activeStore;
+    const show = appMode === "murena" && davConnected && !!dir && !!pairingFor(dir);
+    box.hidden = !show;
+    if (!show) {
+      removeWatchMarker();
+      return;
+    }
+    const status = statusOf(dir);
+    const mine = watch.dir === dir;
+    const answer = mine ? answerFor(watch.lease, status) : null;
+    const view = mine ? leaseView(watch.lease, Date.now(), answer) : { name: "idle" };
+    $("watchLine").textContent = watch.notice || watchLineText(view);
+    const btn = $("watchBtn");
+    const on = mine && watch.lease.active;
+    btn.textContent = "\u{1F4CD} " + t(on ? "watch_button_stop" : "watch_button");
+    btn.setAttribute("aria-pressed", String(on));
+    btn.title = t("watch_button_hint");
+    updateWatchMarker(dir, status);
+  }
+  async function statusTick() {
+    if (statusBusy) return;
+    statusBusy = true;
+    try {
+      const dir = activeStore;
+      const usable = appMode === "murena" && davConnected && !!dir && !!pairingFor(dir);
+      if (watch.lease.active && (!usable || watch.dir !== dir)) await watchStopNow("stopped");
+      if (usable) {
+        const c = statusCache.get(dir) || { lastPollAt: 0 };
+        const every = watch.lease.active ? POLL_WATCHING_MS : POLL_IDLE_MS;
+        const now = Date.now();
+        if (forcePoll && now - c.lastPollAt >= 4e3 || now - c.lastPollAt >= every) {
+          forcePoll = false;
+          await pollStatus(dir);
+        }
+        if (watch.lease.active) {
+          const r = leaseTick(watch.lease, Date.now(), answerFor(watch.lease, statusOf(dir)));
+          watch.lease = r.st;
+          if (r.action === "delete") await watchDelete(watch.dir);
+          else if (r.action === "write" && Date.now() - watch.lastTryAt >= MIN_WRITE_GAP_MS) {
+            try {
+              await watchWrite();
+              watch.notice = "";
+            } catch (e) {
+              watch.notice = t("watch_write_failed");
+            }
+          }
+        }
+      }
+      renderStatusBox();
+    } finally {
+      statusBusy = false;
+    }
+  }
+  $("watchBtn").onclick = async () => {
+    const dir = activeStore;
+    if (watch.lease.active && watch.dir === dir) {
+      watch.notice = "";
+      await watchStopNow("stopped");
+      renderStatusBox();
+      return;
+    }
+    if (!dir || !pairingFor(dir)) return;
+    const r = leaseStart(watch.lease, Date.now());
+    if (r.tooSoon) {
+      watch.notice = t("watch_too_soon");
+      renderStatusBox();
+      return;
+    }
+    watch.notice = "";
+    watch.dir = dir;
+    watch.lease = r.st;
+    try {
+      await watchWrite();
+    } catch (e) {
+      watch.lease = { ...newLease(), lastIssuedAt: watch.lease.lastIssuedAt, lastWriteAt: watch.lease.lastWriteAt };
+      watch.notice = t("watch_write_failed");
+    }
+    const c = statusCache.get(dir);
+    if (c) c.lastPollAt = Date.now();
+    renderStatusBox();
+  };
+  setInterval(statusTick, 5e3);
+  window.addEventListener("pagehide", () => {
+    if (watch.lease.active && watch.dir) {
+      watchDelete(watch.dir, true);
+    }
+  });
   boot();
 })();

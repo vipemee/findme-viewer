@@ -37,6 +37,7 @@ const BASE = '/remote.php/webdav/';
 
 /* ---------- fake WebDAV ---------- */
 
+const davStats = { statusGets: 0, status304: 0 };
 const files = new Map(); // 'HopMap/solo/x/pos.bin' -> { body, mtime }
 const dirs = new Set(['']);
 function addDirs(rel) {
@@ -83,7 +84,10 @@ function davServer() {
       } else if (m === 'GET') {
         const f = files.get(rel);
         if (!f) { res.writeHead(404); res.end(); return; }
-        res.writeHead(200); res.end(f.body);
+        const etag = '"' + require('crypto').createHash('md5').update(f.body).digest('hex') + '"';
+        if (rel.endsWith('/status.sealed')) davStats.statusGets++;
+        if (req.headers['if-none-match'] === etag) { if (rel.endsWith('/status.sealed')) davStats.status304++; res.writeHead(304, { ETag: etag }); res.end(); return; }
+        res.writeHead(200, { ETag: etag }); res.end(f.body);
       } else if (m === 'PUT') {
         if (!dirs.has(rel.split('/').slice(0, -1).join('/'))) { res.writeHead(409); res.end(); return; }
         putFile(rel, Buffer.concat(chunks)); res.writeHead(201); res.end();
@@ -98,6 +102,26 @@ function davServer() {
 }
 
 /* ---------- phone side ---------- */
+
+const nodeCrypto = require('crypto');
+function watchKey(kind, dev, pass) {
+  return Buffer.from(nodeCrypto.hkdfSync('sha256', Buffer.from(pass, 'utf8'), Buffer.from('HopMap-watch-v1', 'utf8'),
+    Buffer.from((kind === 1 ? 'watch.req|' : 'status.sealed|') + dev, 'utf8'), 32));
+}
+const watchAad = (kind, dev) => Buffer.concat([Buffer.from('HMW1', 'ascii'), Buffer.from([kind]), Buffer.from(dev, 'ascii')]);
+function phoneSealWatch(kind, obj, dev, pass) {
+  const n = nodeCrypto.randomBytes(12);
+  const c = nodeCrypto.createCipheriv('aes-256-gcm', watchKey(kind, dev, pass), n); c.setAAD(watchAad(kind, dev));
+  const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final(), c.getAuthTag()]);
+  return Buffer.concat([Buffer.from('HMW1', 'ascii'), Buffer.from([kind]), n, ct]);
+}
+function phoneOpenWatch(b, kind, dev, pass) {
+  if (b.subarray(0, 4).toString('ascii') !== 'HMW1' || b[4] !== kind) throw new Error('bad magic/kind');
+  const d = nodeCrypto.createDecipheriv('aes-256-gcm', watchKey(kind, dev, pass), b.subarray(5, 17)); d.setAAD(watchAad(kind, dev));
+  d.setAuthTag(b.subarray(b.length - 16));
+  return JSON.parse(Buffer.concat([d.update(b.subarray(17, b.length - 16)), d.final()]).toString('utf8'));
+}
+
 
 async function seal(text, passphrase) { // SealedKey.seal: FNDMKEY1 || salt || iv || AES-GCM(PBKDF2 600k)
   const subtle = globalThis.crypto.subtle;
@@ -297,6 +321,48 @@ async function run() {
     await js(`document.getElementById('refreshBtn').click()`);
     await waitFor(`/Trace 5 pt\\(s\\) \\/ raw 6 pt\\(s\\)/.test(document.getElementById('davStatus').textContent)`, 'old envelope with raw again');
     ok('old envelope with raw still displayed');
+  }
+
+  // V-F7: "Request position now": the sealed watch.req the phone can open, the answer read with a conditional GET, delete on stop.
+  {
+    const DEV = 'mydevice', WREQ = 'HopMap/solo/mydevice/watch.req', SEALED_STATUS = 'HopMap/solo/mydevice/status.sealed';
+    await waitFor(`!document.getElementById('phoneStatus').hidden`, 'status box');
+    if (files.has(WREQ)) throw new Error('watch.req written before any request');
+    const markers0 = await js(`document.querySelectorAll('.leaflet-marker-icon').length`);
+    await js(`document.getElementById('watchBtn').click()`);
+    await waitFor(`/Request sent at/.test(document.getElementById('watchLine').textContent)`, 'request sent line');
+    if (!files.has(WREQ)) throw new Error('watch.req not written');
+    const req = phoneOpenWatch(files.get(WREQ).body, 1, DEV, passphrase);
+    if (req.v !== 1 || req.kind !== 'watch' || req.from !== 'viewer' || req.expiresAt - req.issuedAt !== 600000 || !/^[0-9a-f]{32}$/.test(req.req)) throw new Error('bad request: ' + JSON.stringify(req));
+    if (Math.abs(req.issuedAt - Date.now()) > 60000) throw new Error('issuedAt not now');
+    if (!/first answer can take a few minutes/.test(await js(`document.getElementById('watchLine').textContent`))) throw new Error('no slow-answer notice');
+    ok('request: watch.req sealed (HKDF + AES-GCM), opens on the phone side, lease 10 min, "first answer can take a few minutes"');
+
+    // the phone answers with a fresh fix; Refresh asks for a status read now
+    const now = Date.now();
+    const answer = { v: 1, kind: 'status', seq: 1, at: now, state: 'still', stillSince: now - 3600000, declaredMs: 1800000, nextNewsBy: now + 1800000 + 1350000, mode: 'watched', reason: 'none',
+      watch: { req: req.req, state: 'active', until: now + 600000, answeredAt: now }, fix: { t: now, lat: 48.9, lon: 2.4, accM: 5 } };
+    files.set('HopMap/solo/mydevice/status.sealed', { body: phoneSealWatch(2, answer, DEV, passphrase), mtime: new Date() }); addDirs('HopMap/solo/mydevice');
+    await js(`document.getElementById('refreshBtn').click()`);
+    await waitFor(`/Answered at/.test(document.getElementById('watchLine').textContent)`, 'answered line');
+    await waitFor(`document.querySelectorAll('.leaflet-marker-icon').length > ${markers0}`, 'fresh position marker');
+    ok('answer: status.sealed read, "Answered at", the fresh position is drawn');
+
+    // conditional GET: the second read sends If-None-Match and gets a 304
+    const before304 = davStats.status304;
+    await new Promise((r) => setTimeout(r, 4500));
+    await js(`document.getElementById('refreshBtn').click()`);
+    for (let i = 0; i < 50 && davStats.status304 === before304; i++) await new Promise((r) => setTimeout(r, 100));
+    if (davStats.status304 === before304) throw new Error('status.sealed not read with If-None-Match (no 304 seen)');
+    ok('status.sealed read with a conditional GET (304 seen)');
+
+    // stop: watch.req deleted
+    await js(`document.getElementById('watchBtn').click()`);
+    for (let i = 0; i < 50 && files.has(WREQ); i++) await new Promise((r) => setTimeout(r, 100));
+    if (files.has(WREQ)) throw new Error('watch.req not deleted on stop');
+    await waitFor(`/withdrawn/.test(document.getElementById('watchLine').textContent)`, 'withdrawn line');
+    ok('stop: watch.req deleted');
+    files.delete(SEALED_STATUS);
   }
 
   // Colour hops by motion: one colour per phone by default, one per movement when switched on.

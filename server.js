@@ -109,7 +109,7 @@ const MAX_PUT_BYTES = 1024 * 1024; // pairing files are a few KB; refuse anythin
 
 let davSession = null; // { server, base, auth } — memory only
 
-function davRequest(method, urlStr, auth, depth, body, contentType) {
+function davRequest(method, urlStr, auth, depth, body, contentType, extraHeaders) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     // TLS only, except a WebDAV server on this machine (self-hosted / tests): plain http to a
@@ -125,13 +125,14 @@ function davRequest(method, urlStr, auth, depth, body, contentType) {
         'Authorization': 'Basic ' + Buffer.from(auth).toString('base64'),
         'User-Agent': 'hopmap-viewer',
         ...(depth != null ? { 'Depth': String(depth) } : {}),
+        ...(extraHeaders || {}),
         ...(body ? { 'Content-Type': contentType || 'application/xml; charset=utf-8', 'Content-Length': body.length } : {}),
       },
       timeout: 20000,
     }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ code: res.statusCode, body: Buffer.concat(chunks), date: res.headers.date || '' }));
+      res.on('end', () => resolve({ code: res.statusCode, body: Buffer.concat(chunks), date: res.headers.date || '', etag: res.headers.etag || '' }));
     });
     req.on('timeout', () => req.destroy(new Error('WebDAV request timed out')));
     req.on('error', reject);
@@ -327,10 +328,16 @@ function createServer(opts = {}) {
       const rel = u.searchParams.get('path') || '';
       let url;
       try { url = davJoin(davSession.base, rel); } catch (e) { sendJson(res, 403, { error: String(e.message || e) }); return; }
-      davRequest('GET', url, davSession.auth, null, null)
+      // Conditional GET (status.sealed polling): If-None-Match goes to the server, the ETag and a 304 come back.
+      const inm = String(req.headers['if-none-match'] || '');
+      const condHeaders = inm && inm.length < 200 && !/[\r\n]/.test(inm) ? { 'If-None-Match': inm } : undefined;
+      davRequest('GET', url, davSession.auth, null, null, null, condHeaders)
         .then((r) => {
-          if (r.code === 200) {
-            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(r.date ? { 'X-Dav-Date': r.date } : {}) });
+          if (r.code === 304) {
+            res.writeHead(304, { 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...(r.etag ? { 'ETag': r.etag } : {}) });
+            res.end();
+          } else if (r.code === 200) {
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(r.etag ? { 'ETag': r.etag } : {}), ...(r.date ? { 'X-Dav-Date': r.date } : {}) });
             res.end(r.body);
           } else {
             sendJson(res, apiStatus(r.code), { error: 'GET HTTP ' + r.code }, r.date ? { 'X-Dav-Date': r.date } : undefined);

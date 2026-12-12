@@ -4,6 +4,10 @@ Per-release novelties, by category. Newest first.
 
 ## Unreleased
 
+### New features
+
+- Request position now (V-F7): for a paired phone, the right panel has a button "Request position now". It writes a small sealed file `watch.req` next to the phone's data (HKDF-SHA256 + AES-256-GCM from the pairing key, nothing in clear), asks for 10 minutes of frequent updates, renews it about every 5 minutes while you keep it on, and deletes it when you stop, change phone or close the window. It says "Request sent at 14:03; the phone checks at the latest every 5 min. Asked the phone for frequent updates; the first answer can take a few minutes", then "Answered at 14:06", or "No answer after 10 min" (then it stops asking by itself), "refuses watch requests", "limits how long it can be watched". The fresh position the phone answers with is drawn as its own marker until the trace has something newer. The viewer never writes the request more than once a minute, stops after 30 minutes of one session, and reads the phone's `status.sealed` answer with a conditional request (If-None-Match, a 304 costs a few hundred bytes), every 30 s while a request is open and every minute otherwise. Needs the matching phone build; an older phone simply never answers
+
 ### Fixes
 
 - Long stays are one marker, not a pile of pads (V-F5): when consecutive points stay within max(accuracy, 30 m) of each other for at least 20 minutes (and with no hole of more than 3 h; the phone records only every 15 to 30 min while stopped, so a same-place pause in the data does not break a stay), the map draws a single larger marker with "here from 02:10 to 06:40 (4 h 30 min)" on hover; its popup also gives the number of points and their #numbers. The dotted line no longer scribbles inside the stay. Point numbers are unchanged
