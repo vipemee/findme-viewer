@@ -202,6 +202,76 @@
     return (approx ? "~" : "") + out;
   }
 
+  // src/status-report.mjs
+  var SKEW_MS = 6e4;
+  var DEFAULT_MOVING_DECLARED_MS = 3e5;
+  var slackFor = (declaredMs) => Math.max(12e4, 0.75 * declaredMs);
+  var CALM = /* @__PURE__ */ new Set(["none", "still", "night_quiet"]);
+  var PROBLEM_KEY = {
+    location_off: "status_location_off",
+    permission_missing: "status_permission_missing",
+    recording_disabled: "status_recording_disabled",
+    battery_saver: "status_battery_saver",
+    no_network: "status_no_network"
+  };
+  var NOT_CURRENT_REASONS = /* @__PURE__ */ new Set(["location_off", "permission_missing", "recording_disabled", "last_gasp"]);
+  var GASPS = /* @__PURE__ */ new Set(["battery_low", "shutdown", "location_off", "permission_revoked"]);
+  var STATE_KEY = { still: "status_state_still", walking: "status_state_walking", vehicle: "status_state_vehicle" };
+  var num = (x) => Number.isFinite(x) ? x : null;
+  function evaluateStatus(status, { nowMs, lastNewsMs: lastNewsMs2 } = {}) {
+    const news = num(lastNewsMs2) || 0;
+    const at = (ms) => fmtClock(ms, nowMs);
+    const usable = status && status.v === 1 && num(status.at) !== null;
+    if (!usable) {
+      if (!news) return null;
+      return { key: "status_unknown_old_phone", params: { at: at(news) }, tone: "info", kind: "old_phone", notCurrent: false };
+    }
+    const statusNewer = status.at >= news;
+    const state = typeof status.state === "string" ? status.state : null;
+    if (statusNewer && typeof status.reason === "string" && !CALM.has(status.reason)) {
+      const since = at(num(status.reasonSince) ?? status.at);
+      if (status.reason === "last_gasp" && GASPS.has(status.gasp)) {
+        const pct = status.battery ? num(status.battery.pct) : null;
+        const key = status.gasp === "battery_low" ? pct !== null ? "status_last_gasp_battery_low" : "status_last_gasp_battery_low_nopct" : "status_last_gasp_" + status.gasp;
+        return { key, params: { at: at(status.at), pct: pct !== null ? Math.round(pct) : "" }, tone: "warn", kind: "reported", notCurrent: true };
+      }
+      if (PROBLEM_KEY[status.reason]) {
+        return { key: PROBLEM_KEY[status.reason], params: { since, at: at(status.at) }, tone: "warn", kind: "reported", notCurrent: NOT_CURRENT_REASONS.has(status.reason) };
+      }
+    }
+    const lastNews = Math.max(news, status.at);
+    let declared = num(status.declaredMs);
+    let nextBy = num(status.nextNewsBy);
+    if (!statusNewer) {
+      if (state === "still" || declared === null) declared = DEFAULT_MOVING_DECLARED_MS;
+      nextBy = news + declared + slackFor(declared);
+    } else if (nextBy === null && declared !== null) {
+      nextBy = status.at + declared + slackFor(declared);
+    }
+    if (nextBy === null) {
+      return { key: "status_unknown_old_phone", params: { at: at(lastNews) }, tone: "info", kind: "old_phone", notCurrent: false };
+    }
+    if (nowMs > nextBy + SKEW_MS) {
+      const every = fmtSpan(declared ?? DEFAULT_MOVING_DECLARED_MS, { approx: true });
+      if (statusNewer && state === "still") {
+        return { key: "status_overdue_still", params: { at: at(lastNews), every, since: at(num(status.stillSince) ?? status.at) }, tone: "overdue", kind: "overdue", notCurrent: true };
+      }
+      const lastState = STATE_KEY[state] && statusNewer ? STATE_KEY[state] : "status_state_moving";
+      return { key: "status_overdue", params: { at: at(lastNews), every, laststate: lastState }, tone: "overdue", kind: "overdue", notCurrent: true };
+    }
+    if (statusNewer && state === "still") {
+      const night = status.reason === "night_quiet" || status.mode === "night";
+      return {
+        key: night ? "status_night_quiet" : "status_still",
+        params: { since: at(num(status.stillSince) ?? num(status.reasonSince) ?? status.at), at: at(status.at), next: at(nextBy) },
+        tone: "ok",
+        kind: "quiet",
+        notCurrent: false
+      };
+    }
+    return { key: "status_moving", params: { ago: fmtSpan(nowMs - lastNews) }, tone: "ok", kind: "moving", notCurrent: false };
+  }
+
   // src/pairing.mjs
   var enc2 = new TextEncoder();
   var LABEL = enc2.encode("HopMap-pair-v2");
@@ -811,7 +881,30 @@
     "watch_too_soon": "Wait a minute before asking again.",
     "watch_write_failed": "Could not send the request. Check the connection and try again.",
     "watch_fix_title": "Position asked from the phone",
-    "watch_fix_popup": "At {at}{acc}."
+    "watch_fix_popup": "At {at}{acc}.",
+    // V-F9: status sentences (hopmap docs/STATUS-REPORT.md section 5). PROPOSAL wording, owner decision q3 pending.
+    "status_still": "Probably here: still since {since}. Checked {at}, next news expected by {next}.",
+    "status_night_quiet": "Probably here: night mode, still since {since}. Checked {at}, next news expected by {next}.",
+    "status_moving": "Moving, updated {ago} ago.",
+    "status_overdue": "No news since {at} (expected every {every}). Last known: {laststate}. It may be in a tunnel or without network. Do not assume this is the current position.",
+    "status_overdue_still": "No news since {at} (expected every {every}). Last known: still at this place since {since}.",
+    "status_location_off": "Location is switched off on this phone since {since}.",
+    "status_permission_missing": "HopMap has no location permission on this phone since {since}.",
+    "status_recording_disabled": "Recording is switched off on this phone since {since}.",
+    "status_battery_saver": "Battery saver is on since {since}: updates may be late.",
+    "status_no_network": "The phone had no network from {since}; positions are kept on the phone and sent when it reconnects.",
+    "status_last_gasp_battery_low": "Last message at {at}: battery low (about {pct} %). The phone may have switched off.",
+    "status_last_gasp_battery_low_nopct": "Last message at {at}: battery low. The phone may have switched off.",
+    "status_last_gasp_shutdown": "Last message at {at}: the phone was shutting down.",
+    "status_last_gasp_location_off": "Last message at {at}: location was switched off.",
+    "status_last_gasp_permission_revoked": "Last message at {at}: the location permission was revoked.",
+    "status_unknown_old_phone": "Last seen {at}. (This phone does not announce its status.)",
+    // Viewer-only keys (not in the shared doc): the "last known" state words and the dimmed marker
+    "status_state_still": "still",
+    "status_state_walking": "walking",
+    "status_state_vehicle": "in a vehicle",
+    "status_state_moving": "moving",
+    "status_not_current": "Last known position (not necessarily current)"
   };
 
   // src/i18n/index.mjs
@@ -1050,7 +1143,7 @@
     }
     return entry;
   }
-  function snapshotText(entry, file) {
+  function snapshotText(entry, file, hasStatus = false) {
     const env = entry.env;
     const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
     const baseT = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
@@ -1058,13 +1151,13 @@
     const fromDelta = Number.isFinite(deltaT) && deltaT > baseT;
     const last = fromDelta ? deltaT : baseT;
     const declared = env && Number.isFinite(env.uploadIntervalMs) ? env.uploadIntervalMs : null;
-    return `trace as of ${fromDelta ? fmtTs(last) : at}` + freshnessWarning({
+    return `trace as of ${fromDelta ? fmtTs(last) : at}` + (hasStatus ? "" : freshnessWarning({
       lastUpdateMs: last,
       nowMs: Date.now(),
       hasBaseId: env && env.baseId != null,
       fromDelta,
       declaredIntervalMs: declared
-    });
+    }));
   }
   async function showStore(storePath) {
     if (!scanData) return;
@@ -1103,6 +1196,7 @@
     let entry;
     setMapBusy(true);
     try {
+      if (!statusCache.has(storePath)) await pollStatus(storePath);
       entry = await openSealed(file, pr.passphrase, storeNode);
     } catch (e) {
       const netErr = /HTTP/.test(e.message);
@@ -1119,7 +1213,7 @@
     deviceInfo.set(storePath, { env: entry.env });
     if (changed || !traceLayer) drawTraceSets(sealedSets);
     setDevTitle("\u{1F438} " + deviceTitle(storePath));
-    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? "raw stays on the phone" : "raw " + sealedSets.raw.length + " pt(s)"} \u2014 ${snapshotText(entry, file)}`, "ok");
+    setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? "raw stays on the phone" : "raw " + sealedSets.raw.length + " pt(s)"} \u2014 ${snapshotText(entry, file, !!statusOf(storePath))}`, "ok");
     renderStatusBox();
   }
   var hiddenDevices = /* @__PURE__ */ new Set();
@@ -1372,6 +1466,7 @@
       window._rejectedLayer = null;
     }
     removeWatchMarker();
+    currentFrog = null;
     if (stepMarker) {
       map.removeLayer(stepMarker);
       stepMarker = null;
@@ -1939,6 +2034,7 @@ ${rBlocks.join(",\n")}
       const acc = last.f.properties?.accuracy_m;
       const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
       marker.bindPopup(currentMarkerHtml(cur, "Current position"));
+      currentFrog = marker;
       if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
       if (followPosition) {
         const zoom = Math.max(map.getZoom(), 14);
@@ -3205,6 +3301,18 @@ ${rBlocks.join(",\n")}
   var statusBusy = false;
   var watchMarker = null;
   var lastNewsMs = 0;
+  var currentFrog = null;
+  function applyCurrentDim(notCurrent) {
+    const m = currentFrog;
+    if (!m) return;
+    const el = m.getElement && m.getElement();
+    if (el) el.classList.toggle("not-current", !!notCurrent);
+    const pop = m.getPopup && m.getPopup();
+    if (pop) {
+      if (m._origPopup === void 0) m._origPopup = pop.getContent();
+      pop.setContent(notCurrent && typeof m._origPopup === "string" ? m._origPopup.replace("Current position", escHtml(t("status_not_current"))) : m._origPopup);
+    }
+  }
   function newsTimeOf(entry, file) {
     const env = entry.env;
     const base = Date.parse(env && env.exportedAt) || Date.parse(file.mtime) || 0;
@@ -3312,6 +3420,12 @@ ${rBlocks.join(",\n")}
       return;
     }
     const status = statusOf(dir);
+    const ev = evaluateStatus(status, { nowMs: Date.now(), lastNewsMs });
+    const params = ev ? { ...ev.params } : {};
+    if (params.laststate) params.laststate = t(params.laststate);
+    $("statusSentence").textContent = ev ? t(ev.key, params) : "";
+    box.className = "phone-status" + (ev && ev.tone === "warn" ? " warn" : ev && ev.tone === "overdue" ? " overdue" : "");
+    applyCurrentDim(!!(ev && ev.notCurrent));
     const mine = watch.dir === dir;
     const answer = mine ? answerFor(watch.lease, status) : null;
     const view = mine ? leaseView(watch.lease, Date.now(), answer) : { name: "idle" };
@@ -3321,7 +3435,7 @@ ${rBlocks.join(",\n")}
     btn.textContent = "\u{1F4CD} " + t(on ? "watch_button_stop" : "watch_button");
     btn.setAttribute("aria-pressed", String(on));
     btn.title = t("watch_button_hint");
-    updateWatchMarker(dir, status);
+    updateWatchMarker(dir, ev && ev.notCurrent ? null : status);
   }
   async function statusTick() {
     if (statusBusy) return;

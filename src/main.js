@@ -11,6 +11,7 @@ import {
   sealWatchFile, openWatchFile, buildRequest, newLease, leaseStart, leaseWritten, leaseStop, leaseTick, leaseView, answerFor, pickStatus, watchFix,
 } from './watch-request.mjs';
 import { fmtClock, fmtSpan } from './clock-text.mjs';
+import { evaluateStatus } from './status-report.mjs';
 import * as Pair from './pairing.mjs';
 import { lastFixIso } from './last-fix.mjs';
 import { sortByTime, numberPoints, pointClass, drawnPoints, currentPosition } from './trace-display.mjs';
@@ -266,7 +267,7 @@ async function openSealed(file, passphrase, storeNode) {
 }
 
 /** Freshness of the viewer copy: the phone uploads only when something is new, so an old copy is not "phone dead". */
-function snapshotText(entry, file) {
+function snapshotText(entry, file, hasStatus = false) {
   const env = entry.env;
   const at = env && env.exportedAt ? fmtTs(env.exportedAt) : fmtTs(file.mtime);
   const baseT = new Date(env && env.exportedAt ? env.exportedAt : file.mtime).getTime();
@@ -274,8 +275,8 @@ function snapshotText(entry, file) {
   const fromDelta = Number.isFinite(deltaT) && deltaT > baseT;
   const last = fromDelta ? deltaT : baseT;
   const declared = env && Number.isFinite(env.uploadIntervalMs) ? env.uploadIntervalMs : null;
-  return `trace as of ${fromDelta ? fmtTs(last) : at}` + freshnessWarning({
-    lastUpdateMs: last, nowMs: Date.now(), hasBaseId: env && env.baseId != null, fromDelta, declaredIntervalMs: declared });
+  return `trace as of ${fromDelta ? fmtTs(last) : at}` + (hasStatus ? '' : freshnessWarning({
+    lastUpdateMs: last, nowMs: Date.now(), hasBaseId: env && env.baseId != null, fromDelta, declaredIntervalMs: declared }));
 }
 
 async function showStore(storePath) {
@@ -309,6 +310,7 @@ async function showStore(storePath) {
   let entry;
   setMapBusy(true);
   try {
+    if (!statusCache.has(storePath)) await pollStatus(storePath);
     entry = await openSealed(file, pr.passphrase, storeNode);
   } catch (e) {
     const netErr = /HTTP/.test(e.message);
@@ -325,7 +327,7 @@ async function showStore(storePath) {
   deviceInfo.set(storePath, { env: entry.env });
   if (changed || !traceLayer) drawTraceSets(sealedSets); // redraw also after a mode switch cleared the map
   setDevTitle('🐸 ' + deviceTitle(storePath));
-  setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? 'raw stays on the phone' : 'raw ' + sealedSets.raw.length + ' pt(s)'} — ${snapshotText(entry, file)}`, 'ok');
+  setStatus(`Trace ${sealedSets.filtered.length} pt(s) / ${sealedSets.noRaw ? 'raw stays on the phone' : 'raw ' + sealedSets.raw.length + ' pt(s)'} — ${snapshotText(entry, file, !!statusOf(storePath))}`, 'ok');
   renderStatusBox();
 }
 
@@ -610,6 +612,7 @@ function clearTrace() {
   if (rawLayerRef) { map.removeLayer(rawLayerRef); rawLayerRef = null; }
   if (window._rejectedLayer) { map.removeLayer(window._rejectedLayer); window._rejectedLayer = null; }
   removeWatchMarker();
+  currentFrog = null;
   if (stepMarker) { map.removeLayer(stepMarker); stepMarker = null; }
   if (selCircle) { map.removeLayer(selCircle); selCircle = null; }
   if (window._traceLayerControl) { map.removeControl(window._traceLayerControl); window._traceLayerControl = null; }
@@ -1223,6 +1226,7 @@ stepPts = currentStepPts();
     const acc = last.f.properties?.accuracy_m;
     const marker = L.marker([last.lat, last.lon], { icon: frogIcon(st), keyboard: false }).addTo(filteredLayer);
     marker.bindPopup(currentMarkerHtml(cur, 'Current position'));
+    currentFrog = marker;
     if (acc) L.circle([last.lat, last.lon], { radius: acc, color: st.arc, opacity: 0.35, fillOpacity: 0.06 }).addTo(filteredLayer);
     if (followPosition) {
       const zoom = Math.max(map.getZoom(), 14);
@@ -2583,6 +2587,20 @@ let forcePoll = false;           // the Refresh button asks for a status read ri
 let statusBusy = false;
 let watchMarker = null;          // the fresh position of a watch answer
 let lastNewsMs = 0;              // when the active phone's trace was last uploaded
+let currentFrog = null;          // marker of the selected phone's current position (dimmed when it is not current)
+
+/** V-F9: an overdue phone, or one that reported a problem, is never presented as a position: dim the marker and say so. */
+function applyCurrentDim(notCurrent) {
+  const m = currentFrog;
+  if (!m) return;
+  const el = m.getElement && m.getElement();
+  if (el) el.classList.toggle('not-current', !!notCurrent);
+  const pop = m.getPopup && m.getPopup();
+  if (pop) {
+    if (m._origPopup === undefined) m._origPopup = pop.getContent();
+    pop.setContent(notCurrent && typeof m._origPopup === 'string' ? m._origPopup.replace('Current position', escHtml(t('status_not_current'))) : m._origPopup);
+  }
+}
 
 function newsTimeOf(entry, file) {
   const env = entry.env;
@@ -2679,6 +2697,12 @@ function renderStatusBox() {
   box.hidden = !show;
   if (!show) { removeWatchMarker(); return; }
   const status = statusOf(dir);
+  const ev = evaluateStatus(status, { nowMs: Date.now(), lastNewsMs });
+  const params = ev ? { ...ev.params } : {};
+  if (params.laststate) params.laststate = t(params.laststate);
+  $('statusSentence').textContent = ev ? t(ev.key, params) : '';
+  box.className = 'phone-status' + (ev && ev.tone === 'warn' ? ' warn' : ev && ev.tone === 'overdue' ? ' overdue' : '');
+  applyCurrentDim(!!(ev && ev.notCurrent));
   const mine = watch.dir === dir;
   const answer = mine ? answerFor(watch.lease, status) : null;
   const view = mine ? leaseView(watch.lease, Date.now(), answer) : { name: 'idle' };
@@ -2688,7 +2712,7 @@ function renderStatusBox() {
   btn.textContent = '📍 ' + t(on ? 'watch_button_stop' : 'watch_button');
   btn.setAttribute('aria-pressed', String(on));
   btn.title = t('watch_button_hint');
-  updateWatchMarker(dir, status);
+  updateWatchMarker(dir, ev && ev.notCurrent ? null : status);
 }
 
 /** Every 5 s: stop a request that lost its phone, poll the status when due, renew or end the lease, redraw. */

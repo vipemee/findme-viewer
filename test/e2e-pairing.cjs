@@ -328,6 +328,10 @@ async function run() {
     const DEV = 'mydevice', WREQ = 'HopMap/solo/mydevice/watch.req', SEALED_STATUS = 'HopMap/solo/mydevice/status.sealed';
     await waitFor(`!document.getElementById('phoneStatus').hidden`, 'status box');
     if (files.has(WREQ)) throw new Error('watch.req written before any request');
+    // V-F9: a phone without status.sealed: "Last seen", nothing else, no warning colour
+    await waitFor(`/Last seen .*does not announce its status/.test(document.getElementById('statusSentence').textContent)`, 'old-phone sentence');
+    if (await js(`document.getElementById('phoneStatus').className`) !== 'phone-status') throw new Error('old phone shown with a warning tone');
+    ok('old phone (no status.sealed): "Last seen", no "phone dead", no warning');
     const markers0 = await js(`document.querySelectorAll('.leaflet-marker-icon').length`);
     await js(`document.getElementById('watchBtn').click()`);
     await waitFor(`/Request sent at/.test(document.getElementById('watchLine').textContent)`, 'request sent line');
@@ -355,6 +359,39 @@ async function run() {
     for (let i = 0; i < 50 && davStats.status304 === before304; i++) await new Promise((r) => setTimeout(r, 100));
     if (davStats.status304 === before304) throw new Error('status.sealed not read with If-None-Match (no 304 seen)');
     ok('status.sealed read with a conditional GET (304 seen)');
+
+    // V-F9: the sentence under the position, announced quiet period, then a reported problem (warning, marker dimmed), then back to normal
+    await waitFor(`/^Probably here: still since \\d\\d:\\d\\d\\. Checked \\d\\d:\\d\\d, next news expected by/.test(document.getElementById('statusSentence').textContent)`, 'still sentence');
+    if (await js(`document.getElementById('phoneStatus').className`) !== 'phone-status') throw new Error('announced quiet period shown with a warning tone');
+    ok('announced quiet period: "Probably here: still since ..." (no warning)');
+    const sendStatus = async (extra) => {
+      const t0 = Date.now();
+      seq += 1;
+      files.set(SEALED_STATUS, { body: phoneSealWatch(2, { v: 1, kind: 'status', seq, at: t0, state: 'still', stillSince: t0 - 600000, declaredMs: 1800000, nextNewsBy: t0 + 3150000, mode: 'normal', reason: 'still', ...extra }, DEV, passphrase), mtime: new Date() });
+      await new Promise((r) => setTimeout(r, 4500));
+      await js(`document.getElementById('refreshBtn').click()`);
+    };
+    let seq = 1;
+    await sendStatus({ reason: 'location_off', reasonSince: Date.now() - 300000 });
+    await waitFor(`/^Location is switched off on this phone since/.test(document.getElementById('statusSentence').textContent)`, 'location off sentence');
+    if (!/warn/.test(await js(`document.getElementById('phoneStatus').className`))) throw new Error('reported problem without warning tone');
+    await waitFor(`!!document.querySelector('.frog-icon.not-current')`, 'dimmed marker');
+    ok('reported problem (location off): own sentence, warning tone, the last position is dimmed as not current');
+    await sendStatus({ reason: 'last_gasp', gasp: 'battery_low', battery: { pct: 14, charging: false } });
+    await waitFor(`/battery low \\(about 14 %\\)/.test(document.getElementById('statusSentence').textContent)`, 'last gasp sentence');
+    ok('last gasp (battery low) sentence');
+    await sendStatus({});
+    await waitFor(`/^Probably here: still since/.test(document.getElementById('statusSentence').textContent) && !document.querySelector('.frog-icon.not-current')`, 'back to normal');
+    ok('problem over: normal sentence, marker back to normal');
+    // an old, replayed status (lower seq) is ignored
+    const keep = files.get(SEALED_STATUS);
+    files.set(SEALED_STATUS, { body: phoneSealWatch(2, { v: 1, kind: 'status', seq: 1, at: Date.now(), state: 'still', declaredMs: 1800000, nextNewsBy: Date.now() + 3150000, mode: 'normal', reason: 'location_off' }, DEV, passphrase), mtime: new Date() });
+    await new Promise((r) => setTimeout(r, 4500));
+    await js(`document.getElementById('refreshBtn').click()`);
+    await new Promise((r) => setTimeout(r, 1500));
+    if (!/^Probably here: still since/.test(await js(`document.getElementById('statusSentence').textContent`))) throw new Error('a replayed lower seq was shown');
+    files.set(SEALED_STATUS, keep);
+    ok('replayed status with a lower seq ignored');
 
     // stop: watch.req deleted
     await js(`document.getElementById('watchBtn').click()`);

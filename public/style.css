@@ -386,4 +386,4 @@ tr.cat-stopped td:first-child { color: var(--amber-text); font-weight: 600; }
 .phone-status p { margin: 0 0 6px; }
 .phone-status p:empty { display: none; }
 .phone-status.warn { background: #3b3112; color: #f6e2a0; border-left-color: #d9a21b; }
-.phone-status.overdue { color: #ffc9c0; border-left-color: #e5604f; }
+.phone-status.overdue { color: #ffc9c0; border-left-color: #e5604f; }.frog-icon.not-current svg { opacity: .4; filter: grayscale(.8); }
