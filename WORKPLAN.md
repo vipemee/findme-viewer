@@ -36,7 +36,7 @@ Same UX rule as the phone: simple and clear, one level of information per screen
 - [ ] V-D1. Days screen: list of days with the one-line summary, a day timeline (stays and trips, flagged gaps with the reason), click on a row shows it on the map.
 - [ ] V-D2. GPX export of a trip, a range or a day from the filtered trace the viewer already has (works even without day summaries): GPX 1.1, one segment per continuous part, a gap starts a new segment.
 - [ ] V-D3. Parking marker on the map from the phone's parking record, with distance to the current position; hidden when absent.
-- [ ] V-D4. Stats screen from the daily summaries (week, month, all time; per activity time, distance, mean, median and 95th-percentile speed; steps), never the single maximum speed.
+- [ ] V-D4. Stats screen from the daily summaries (week, month, whole recording period only, nothing older is kept by the phone; per activity time, distance, mean, median and 95th-percentile speed; steps), never the single maximum speed.
 - [ ] V-D5. Activity correction in the viewer is read-only unless the contract defines a write path (decide in D0-1; the phone owns mode_user).
 - [ ] V-D6. Tolerate old phones without day summaries (the Days and Stats screens say so in one line).
 ## 1. Finish the rename and the hand-over (blocking for daily use)
