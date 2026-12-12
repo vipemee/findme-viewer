@@ -30,6 +30,15 @@ Plan (branch feat/viewer-p0-display, 2026-12-11, viewer agent): new pure module 
 
 - [x] V-F10 DONE (same branch, unit-tested; owner test in checklist.md). Plan: optional `gap_movement` (vehicle or walking) on the point AFTER the gap, shown in the gap label with the average speed computed from distance and time ("No data for 13 min, vehicle, about 60 km/h average"); plain text when absent. Gap rule relaxed (same decision): a time hole over 10 min is a gap only with displacement (distance above max(accuracies, 100 m)) or when longer than 12 h; implausible speed as before (constants in trace-display.mjs). Pure `gapLabel` in trace-display.mjs, unit-tested. Original text: Label gaps by movement (app plan F11): when the phone stores an optional `gap_movement` (for example vehicle) on the point after a gap, show it on the grey gap line ("No data for 13 min, vehicle, about 60 km/h average") and keep showing a plain gap when the field is absent. Wait for the field in the shared contract (F11-3).
 
+## Priority 1 - Days, activities, parking, statistics (agreed with the owner 2026-12-12; phone first, the viewer shows the same data; plan in hopmap/WORKPLAN.md "PRIORITY 1")
+
+Same UX rule as the phone: simple and clear, one level of information per screen, detail on click, no icon clutter. All items wait for the shared contract hopmap/docs/DAYS.md (task D0-1 of the app plan) and for the owner's decision q7 (do daily summaries go to the viewer copy). Do not start before the contract exists.
+- [ ] V-D1. Days screen: list of days with the one-line summary, a day timeline (stays and trips, flagged gaps with the reason), click on a row shows it on the map.
+- [ ] V-D2. GPX export of a trip, a range or a day from the filtered trace the viewer already has (works even without day summaries): GPX 1.1, one segment per continuous part, a gap starts a new segment.
+- [ ] V-D3. Parking marker on the map from the phone's parking record, with distance to the current position; hidden when absent.
+- [ ] V-D4. Stats screen from the daily summaries (week, month, all time; per activity time, distance, mean, median and 95th-percentile speed; steps), never the single maximum speed.
+- [ ] V-D5. Activity correction in the viewer is read-only unless the contract defines a write path (decide in D0-1; the phone owns mode_user).
+- [ ] V-D6. Tolerate old phones without day summaries (the Days and Stats screens say so in one line).
 ## 1. Finish the rename and the hand-over (blocking for daily use)
 
 - [x] **(user)** Rename the local folder `findme-viewer` → `hopmap-viewer`
